@@ -18,10 +18,10 @@ include(joinpath(@__DIR__, "..", "src", "visualization", "dashboard.jl"))
 model = initialize_model()
 
 @info "Launching dashboard..."
-fig = run_dashboard(model)
+fig, screen = run_dashboard(model)
 
 # Keep the script alive while the window is open
 if !isinteractive()
     @info "Press Ctrl+C to exit"
-    wait(fig.scene)
+    wait(screen)
 end

@@ -1,3 +1,5 @@
+<!-- Generated and maintained by Claude -->
+
 # Urban Growth ABM - Implementation Progress
 
 ## Phase 1: OSM + Map + Agents on Roads
@@ -12,9 +14,9 @@
 - [x] Visualization (map_view, land_overlay, bus_routes, metrics_panel, dashboard)
 - [x] Scripts (run_simulation, run_policy_compare)
 - [x] Tests (runtests.jl)
-- [ ] Install dependencies and verify compilation
-- [ ] Run tests
-- [ ] Verify GLMakie dashboard launches
+- [x] Install dependencies and verify compilation
+- [x] Run tests
+- [x] Verify GLMakie dashboard launches
 
 ## Phase 2: Zone Grid + Growth Dynamics
 - [x] Land value model implementation
@@ -34,4 +36,4 @@
 - [x] Time-series charts
 - [x] Play/pause + speed controls
 - [x] Policy comparison script
-- [ ] Final integration testing
+- [x] Final integration testing (headless 20-step run verified)

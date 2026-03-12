@@ -39,7 +39,7 @@ function run_dashboard(model; speed::Float64=0.3)
     # Controls
     controls = fig[4, 1:3] = GridLayout()
     is_playing = Observable(false)
-    play_label = Observable("▶ Play")
+    play_label = Observable("Play")
 
     play_btn = Button(controls[1, 1], label = play_label, width = 100)
     step_btn = Button(controls[1, 2], label = "Step", width = 80)
@@ -76,26 +76,33 @@ function run_dashboard(model; speed::Float64=0.3)
     # Button handlers
     on(play_btn.clicks) do _
         is_playing[] = !is_playing[]
-        play_label[] = is_playing[] ? "⏸ Pause" : "▶ Play"
+        play_label[] = is_playing[] ? "Pause" : "Play"
     end
 
     on(step_btn.clicks) do _
         do_step!()
     end
 
-    # Animation loop
+    # Display first so we get a proper screen reference
+    screen = display(fig)
+    @info "Dashboard launched. Use Play/Pause or Step buttons to control simulation."
+
+    # Animation loop — must start after display so isopen(screen) works.
+    # Wrapped in try-catch to surface errors instead of silently dying.
     @async begin
-        while isopen(fig.scene)
-            if is_playing[]
-                do_step!()
-                sleep(speed_slider.value[])
-            else
-                sleep(0.1)
+        try
+            while isopen(screen)
+                if is_playing[]
+                    do_step!()
+                    sleep(speed_slider.value[])
+                else
+                    sleep(0.1)
+                end
             end
+        catch e
+            @error "Animation loop error" exception=(e, catch_backtrace())
         end
     end
 
-    display(fig)
-    @info "Dashboard launched. Use Play/Pause or Step buttons to control simulation."
-    return fig
+    return fig, screen
 end
