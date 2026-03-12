@@ -56,9 +56,23 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
     # Load OSM graph for zone grid node assignment
     osm_graph = load_osm_graph(osm_path)
 
-    # Create zone grid
+    # Create zone grid (building data loaded inside if use_osm_buildings)
     grid = create_zone_grid(cfg, osm_graph)
     model.zone_grid = grid
+
+    # When using buildings: override agent counts from building-derived population
+    if cfg.use_osm_buildings
+        total_pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)
+        total_jobs = sum(grid.parcels[r, c].jobs for r in 1:grid.rows, c in 1:grid.cols)
+
+        # Cap agents to keep simulation tractable: 1 agent per ~10 real people
+        # (agent represents a household/firm, not an individual)
+        agent_scale = 10
+        cfg.initial_residents = max(50, total_pop ÷ agent_scale)
+        cfg.initial_businesses = max(10, total_jobs ÷ (agent_scale * 10))
+
+        @info "Agent counts from buildings" total_pop total_jobs residents=cfg.initial_residents businesses=cfg.initial_businesses
+    end
 
     # Initialize land values
     update_land_values!(grid, cfg)
@@ -83,16 +97,20 @@ the initial land use pattern (more residents near the town center).
 function place_residents!(model, cfg::SimConfig, rng)
     grid = model.zone_grid
 
-    # Collect residential zones with weights based on distance from center
+    # Collect residential zones with placement weights
     residential_zones = Tuple{Int,Int}[]
     weights = Float64[]
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
         if p.land_use in (RESIDENTIAL, COMMERCIAL)
             push!(residential_zones, (r, c))
-            d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
-            # Weight: closer to center = more likely to have residents
-            push!(weights, 1.0 / (1.0 + d))
+            if cfg.use_osm_buildings && p.population > 0
+                # Weight by building-derived population (realistic density)
+                push!(weights, Float64(p.population))
+            else
+                d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
+                push!(weights, 1.0 / (1.0 + d))
+            end
         end
     end
 

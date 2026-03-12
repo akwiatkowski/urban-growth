@@ -22,6 +22,7 @@ include("types/transport.jl")
 # World building (depends on types)
 include("world/osm_loader.jl")
 include("world/zone_grid.jl")
+include("world/building_loader.jl")
 include("world/economics.jl")
 include("world/land_dynamics.jl")
 

@@ -27,10 +27,12 @@ mutable struct LandParcel
     center_lat::Float64           # geographic center of this cell
     center_lon::Float64
     nearest_node::Int             # nearest OSM graph node ID (0 if unset)
+    building_count::Int           # number of OSM buildings in this cell
+    building_area_m2::Float64     # total building footprint area in m²
 end
 
 LandParcel(lu::LandUse, lat::Float64, lon::Float64) = LandParcel(
-    lu, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0
+    lu, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0
 )
 
 """

@@ -23,6 +23,9 @@ Base.@kwdef mutable struct SimConfig
     # Grid
     grid_cell_size_m::Float64 = 200.0  # meters per grid cell
 
+    # OSM Buildings
+    use_osm_buildings::Bool = true      # use real OSM building data for land use + population
+
     # Population
     initial_residents::Int = 300
     initial_businesses::Int = 50
