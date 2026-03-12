@@ -7,16 +7,16 @@ Business agent behavior: location choice, hiring, and revenue estimation.
 
 Update business revenue based on local conditions:
 - Revenue scales with nearby population (customers) and land use mix
-- Businesses in commercial zones get a bonus
+- Businesses in zones with high SHOP fraction get a zone bonus
 """
 function update_business!(model, agent::Business)
     grid = model.zone_grid
     parcel = grid.parcels[agent.zone...]
     r, c = agent.zone
 
-    # Count nearby population (customers within ~3 cells = ~600m)
+    # Count nearby population (customers within radius 6 cells × 50m = 300m)
     nearby_pop = 0
-    for dr in -3:3, dc in -3:3
+    for dr in -6:6, dc in -6:6
         nr, nc = r + dr, c + dc
         if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
             nearby_pop += grid.parcels[nr, nc].population
@@ -34,8 +34,10 @@ function update_business!(model, agent::Business)
         4000.0
     end
 
-    # Zone bonus: commercial zones attract more foot traffic
-    zone_bonus = parcel.land_use == COMMERCIAL ? 1.3 : 1.0
+    # Zone bonus: higher SHOP fraction → more foot traffic (continuous, not binary)
+    # Linear: 1.0 at 0% shop, up to 1.3 at 100% shop
+    shop_frac = fraction(parcel.land_mix, SHOP)
+    zone_bonus = 1.0 + 0.3 * shop_frac
 
     # Transit bonus: better connected = more customers
     transit_bonus = 1.0 + 0.2 * parcel.transit_score

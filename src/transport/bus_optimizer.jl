@@ -119,9 +119,9 @@ function update_transit_scores!(model)
             gc === nothing && continue
 
             # Spread score to nearby cells (decay with distance)
-            # 500m walk radius ≈ 2-3 cells at 200m resolution
+            # 500m walk radius ≈ 10 cells at 50m resolution
             sr, sc = gc
-            for dr in -3:3, dc in -3:3
+            for dr in -10:10, dc in -10:10
                 nr, nc = sr + dr, dc + sc
                 if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
                     cell_d_km = haversine_km(

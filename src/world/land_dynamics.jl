@@ -1,8 +1,8 @@
 """
 Land use transitions driven by development pressure.
 Each step, parcels with high pressure may transition:
-  FARMLAND → RESIDENTIAL or COMMERCIAL
-  VACANT → COMMERCIAL (if near existing commercial)
+  FARMLAND → RESIDENTIAL or SHOP
+  VACANT → SHOP (if near existing shops) or RESIDENTIAL
 """
 
 """
@@ -11,26 +11,28 @@ Each step, parcels with high pressure may transition:
 Compute development pressure for each parcel based on:
   P = clamp(w_pop * nearby_pop + w_road * road_access + w_value * (V/build_cost) - w_zone * zone_penalty, 0, 1)
 
-- nearby_pop: normalized population in adjacent cells (8-neighborhood)
+- nearby_pop: normalized population in adjacent cells (radius-4 neighborhood at 50m)
 - road_access: 1.0 if nearest_node exists, 0.5 otherwise (proxy for road proximity)
 - V/build_cost: profitability ratio
-- zone_penalty: 0 for FARMLAND/VACANT (easy to develop), higher for PARK/INDUSTRIAL
+- zone_penalty: 0 for FARMLAND/VACANT (easy to develop), higher for PARK/WORK
 """
 function update_development_pressure!(grid::ZoneGrid, cfg::SimConfig)
     max_local_pop = max(1, maximum(p.population for p in grid.parcels))
+    radius = 4  # 4 cells × 50m = 200m
 
     for r in 1:grid.rows, c in 1:grid.cols
         parcel = grid.parcels[r, c]
+        dom = dominant_use(parcel)
 
         # Already developed land doesn't need pressure calculation
-        if parcel.land_use in (RESIDENTIAL, COMMERCIAL, INDUSTRIAL)
+        if dom in (RESIDENTIAL, SHOP, WORK)
             parcel.development_pressure = 0.0
             continue
         end
 
-        # Nearby population (8-neighborhood, normalized)
+        # Nearby population (radius neighborhood, normalized)
         nearby_pop = 0
-        for dr in -1:1, dc in -1:1
+        for dr in -radius:radius, dc in -radius:radius
             (dr == 0 && dc == 0) && continue
             nr, nc = r + dr, c + dc
             if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
@@ -45,10 +47,10 @@ function update_development_pressure!(grid::ZoneGrid, cfg::SimConfig)
         # Profitability: land value relative to build cost
         value_score = clamp(parcel.land_value / cfg.build_cost, 0.0, 1.0)
 
-        # Zone penalty: how hard is it to convert this land use?
-        zone_penalty = if parcel.land_use == PARK
+        # Zone penalty based on dominant use: how hard is it to convert?
+        zone_penalty = if dom == PARK
             0.8  # parks are protected
-        elseif parcel.land_use == FARMLAND
+        elseif dom == FARMLAND
             0.1  # farmland converts easily
         else
             0.0  # vacant converts trivially
@@ -64,8 +66,11 @@ end
     apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
 
 Transition parcels whose development_pressure exceeds the threshold.
-FARMLAND → RESIDENTIAL (default) or COMMERCIAL (if adjacent to existing commercial)
-VACANT → COMMERCIAL (if adjacent) or RESIDENTIAL
+Updates the LandMix to shift toward the new dominant use while preserving
+some fraction of the original character (mixed-use transitions).
+
+FARMLAND → mostly RESIDENTIAL (default) or SHOP (if adjacent to shops)
+VACANT → SHOP (if adjacent to shops) or RESIDENTIAL
 """
 function apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
     transitions = Tuple{Int,Int,LandUse}[]
@@ -73,23 +78,24 @@ function apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
     for r in 1:grid.rows, c in 1:grid.cols
         parcel = grid.parcels[r, c]
         parcel.development_pressure < cfg.dev_threshold && continue
-        parcel.land_use in (RESIDENTIAL, COMMERCIAL, INDUSTRIAL) && continue
+        dom = dominant_use(parcel)
+        dom in (RESIDENTIAL, SHOP, WORK) && continue
 
-        # Check if adjacent to commercial
-        near_commercial = false
-        for dr in -1:1, dc in -1:1
+        # Check if adjacent to shops (within radius 2 for 50m cells ≈ 100m)
+        near_shop = false
+        for dr in -2:2, dc in -2:2
             (dr == 0 && dc == 0) && continue
             nr, nc = r + dr, c + dc
             if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-                if grid.parcels[nr, nc].land_use == COMMERCIAL
-                    near_commercial = true
+                if has_use(grid.parcels[nr, nc].land_mix, SHOP; threshold=0.2)
+                    near_shop = true
                     break
                 end
             end
         end
 
-        new_use = if near_commercial && rand() < 0.3
-            COMMERCIAL
+        new_use = if near_shop && rand() < 0.3
+            SHOP
         else
             RESIDENTIAL
         end
@@ -97,8 +103,14 @@ function apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
         push!(transitions, (r, c, new_use))
     end
 
+    # Apply transitions: shift LandMix toward new use (80% new, 20% existing)
     for (r, c, new_use) in transitions
-        grid.parcels[r, c].land_use = new_use
+        parcel = grid.parcels[r, c]
+        old_mix = parcel.land_mix
+        new_pure = pure_mix(new_use)
+        # Blend: 80% new dominant + 20% of old character
+        blended = ntuple(i -> 0.8 * new_pure[i] + 0.2 * old_mix[i], 6)
+        parcel.land_mix = blended
     end
 
     length(transitions) > 0 && @info "Land transitions" count=length(transitions)

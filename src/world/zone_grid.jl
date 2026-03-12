@@ -1,7 +1,9 @@
 """
 Create and manage the zone grid overlay on the OSM area.
-Each cell is ~200m and tracks land use, population, and economic state.
+Each cell is ~50m and tracks mixed land use, population, and economic state.
 """
+
+using NearestNeighbors
 
 """
     create_zone_grid(cfg::SimConfig, osm_graph) -> ZoneGrid
@@ -46,7 +48,7 @@ function create_zone_grid(cfg::SimConfig, osm_graph)
         assign_land_use_by_distance!(grid, cfg)
     end
 
-    # Map each parcel to its nearest OSM graph node
+    # Map each parcel to its nearest OSM graph node via KDTree
     assign_nearest_nodes!(grid, osm_graph)
 
     return grid
@@ -56,8 +58,8 @@ end
     assign_land_use_by_distance!(grid, cfg)
 
 Fallback heuristic: assign land use based on distance from town center.
-- < 0.5 km: 60% RESIDENTIAL, 40% COMMERCIAL (town center)
-- 0.5–1.5 km: 60% RES, 15% COM, 25% FARM (inner ring)
+- < 0.5 km: 60% RESIDENTIAL, 40% SHOP (town center)
+- 0.5–1.5 km: 60% RES, 15% SHOP, 25% FARM (inner ring)
 - 1.5–3 km: 30% RES, 70% FARM (suburban ring)
 - > 3 km: 5% RES, 95% FARM (rural)
 """
@@ -67,15 +69,15 @@ function assign_land_use_by_distance!(grid::ZoneGrid, cfg::SimConfig)
         d_km = haversine_km(parcel.center_lat, parcel.center_lon,
                             cfg.center_lat, cfg.center_lon)
 
-        parcel.land_use = if d_km < 0.5
-            rand() < 0.4 ? COMMERCIAL : RESIDENTIAL
+        parcel.land_mix = if d_km < 0.5
+            rand() < 0.4 ? pure_mix(SHOP) : pure_mix(RESIDENTIAL)
         elseif d_km < 1.5
             p = rand()
-            p < 0.6 ? RESIDENTIAL : (p < 0.75 ? COMMERCIAL : FARMLAND)
+            p < 0.6 ? pure_mix(RESIDENTIAL) : (p < 0.75 ? pure_mix(SHOP) : pure_mix(FARMLAND))
         elseif d_km < 3.0
-            rand() < 0.3 ? RESIDENTIAL : FARMLAND
+            rand() < 0.3 ? pure_mix(RESIDENTIAL) : pure_mix(FARMLAND)
         else
-            rand() < 0.05 ? RESIDENTIAL : FARMLAND
+            rand() < 0.05 ? pure_mix(RESIDENTIAL) : pure_mix(FARMLAND)
         end
     end
 end
@@ -98,33 +100,41 @@ end
 """
     assign_nearest_nodes!(grid, osm_graph)
 
-For each parcel, find the nearest node in the OSM road graph.
-Uses brute-force search over graph nodes (grid is small enough).
+For each parcel, find the nearest node in the OSM road graph using a KDTree.
+
+Uses equirectangular projection to convert lat/lon to meters, then builds
+a KDTree from NearestNeighbors.jl for O(N log M) lookups (N=grid cells,
+M=graph nodes) instead of brute-force O(N×M).
 """
 function assign_nearest_nodes!(grid::ZoneGrid, osm_graph)
-    # Get all node locations from the OSM graph
-    # LightOSM stores node coordinates in the graph's node metadata
+    # Collect all node IDs and their projected coordinates
     node_ids = collect(keys(osm_graph.nodes))
+    n_nodes = length(node_ids)
+    n_nodes == 0 && return
 
-    node_lats = Float64[]
-    node_lons = Float64[]
-    for nid in node_ids
+    # Equirectangular projection centered on grid midpoint
+    # At latitude φ, 1° lat ≈ 111,320 m, 1° lon ≈ 111,320·cos(φ) m
+    mid_lat = (grid.min_lat + grid.max_lat) / 2.0
+    m_per_deg_lat = 111_320.0
+    m_per_deg_lon = 111_320.0 * cosd(mid_lat)
+
+    # Build node coordinate matrix (2 × n_nodes) for KDTree
+    node_coords = Matrix{Float64}(undef, 2, n_nodes)
+    for (i, nid) in enumerate(node_ids)
         node = osm_graph.nodes[nid]
-        push!(node_lats, node.location.lat)
-        push!(node_lons, node.location.lon)
+        node_coords[1, i] = node.location.lat * m_per_deg_lat
+        node_coords[2, i] = node.location.lon * m_per_deg_lon
     end
 
+    tree = KDTree(node_coords)
+
+    # Query each parcel's nearest node
+    query = Vector{Float64}(undef, 2)
     for r in 1:grid.rows, c in 1:grid.cols
         parcel = grid.parcels[r, c]
-        best_dist = Inf
-        best_idx = 1
-        for i in eachindex(node_ids)
-            d = haversine_km(parcel.center_lat, parcel.center_lon, node_lats[i], node_lons[i])
-            if d < best_dist
-                best_dist = d
-                best_idx = i
-            end
-        end
-        parcel.nearest_node = node_ids[best_idx]
+        query[1] = parcel.center_lat * m_per_deg_lat
+        query[2] = parcel.center_lon * m_per_deg_lon
+        idxs, _ = knn(tree, query, 1)
+        parcel.nearest_node = node_ids[idxs[1]]
     end
 end

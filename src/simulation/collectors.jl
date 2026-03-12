@@ -7,6 +7,8 @@ Updates metrics_history in the model properties each step.
     collect_metrics!(model)
 
 Compute and store current KPIs.
+Uses fractional LandMix data for land use counts — a cell contributes
+its RESIDENTIAL/SHOP fraction rather than a binary 1/0.
 """
 function collect_metrics!(model)
     grid = model.zone_grid
@@ -31,7 +33,9 @@ function collect_metrics!(model)
     push!(history[:avg_satisfaction], avg_sat)
 
     # Sprawl index: fraction of developed land in outer ring (>3km from center)
-    outer_developed = 0
+    # Uses fractional LandMix: a cell is "developed" proportional to its
+    # RESIDENTIAL + SHOP + WORK fractions
+    outer_developed = 0.0
     outer_total = 0
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
@@ -39,19 +43,20 @@ function collect_metrics!(model)
                          model.config.center_lat, model.config.center_lon)
         if d > 3.0
             outer_total += 1
-            if p.land_use in (RESIDENTIAL, COMMERCIAL, INDUSTRIAL)
-                outer_developed += 1
-            end
+            mix = p.land_mix
+            outer_developed += fraction(mix, RESIDENTIAL) + fraction(mix, SHOP) + fraction(mix, WORK)
         end
     end
     sprawl = outer_total > 0 ? outer_developed / outer_total : 0.0
     push!(history[:sprawl_index], sprawl)
 
-    # Land use counts
-    res_count = count(p -> p.land_use == RESIDENTIAL, grid.parcels)
-    com_count = count(p -> p.land_use == COMMERCIAL, grid.parcels)
-    push!(history[:residential_zones], Float64(res_count))
-    push!(history[:commercial_zones], Float64(com_count))
+    # Land use: sum of fractions across all cells (fractional cell counts)
+    res_frac = sum(fraction(grid.parcels[r, c].land_mix, RESIDENTIAL)
+                   for r in 1:grid.rows, c in 1:grid.cols)
+    shop_frac = sum(fraction(grid.parcels[r, c].land_mix, SHOP)
+                    for r in 1:grid.rows, c in 1:grid.cols)
+    push!(history[:residential_zones], res_frac)
+    push!(history[:commercial_zones], shop_frac)
 
     # Active bus routes
     push!(history[:bus_routes_active], Float64(count(r -> r.active, transit.routes)))

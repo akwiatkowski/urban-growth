@@ -21,7 +21,7 @@ Base.@kwdef mutable struct SimConfig
     total_steps::Int = 80            # 20 years
 
     # Grid
-    grid_cell_size_m::Float64 = 200.0  # meters per grid cell
+    grid_cell_size_m::Float64 = 50.0   # meters per grid cell (50m → ~200×200 grid)
 
     # OSM Buildings
     use_osm_buildings::Bool = true      # use real OSM building data for land use + population

@@ -1,6 +1,6 @@
 """
-Load OSM building footprints and derive land use, population, and employment
-from real building data for the Pobiedziska area.
+Load OSM building footprints and derive mixed land use, population, and
+employment from real building data for the Pobiedziska area.
 """
 
 using LightOSM
@@ -50,7 +50,7 @@ end
 Compute area of a polygon defined by LightOSM `Node` objects using the
 Shoelace formula with equirectangular projection to meters.
 
-Projection: at latitude φ, 1° lat ≈ 111_320 m, 1° lon ≈ 111_320·cos(φ) m.
+Projection: at latitude φ, 1° lat ≈ 111,320 m, 1° lon ≈ 111,320·cos(φ) m.
 Error < 0.1 % over 10 km at lat 52° (Pobiedziska).
 """
 function polygon_area_m2(nodes)
@@ -83,13 +83,17 @@ end
 """
     classify_building(tags) -> Union{LandUse, Nothing}
 
-Map OSM `building` tag value to a `LandUse` enum. Returns `nothing` for
+Map OSM building/amenity/shop tags to a `LandUse` enum. Returns `nothing` for
 buildings that should be skipped (garages, sheds, ruins, etc.).
 
-Classification follows OSM wiki building tag conventions:
-- residential/apartments/house/detached/semidetached_house/terrace/yes → RESIDENTIAL
-- commercial/retail/office/school/hospital/public/civic/university/kindergarten → COMMERCIAL
-- industrial/warehouse/factory/manufacture → INDUSTRIAL
+Classification priority:
+1. `amenity=*` → SHOP (service/civic buildings)
+2. `shop=*` → SHOP (retail)
+3. `leisure=*` → PARK (recreation)
+4. `building=*` tag value classification:
+   - residential/apartments/house/detached/yes → RESIDENTIAL
+   - commercial/retail/office/school/hospital/civic → SHOP
+   - industrial/warehouse/factory → WORK
 """
 function classify_building(tags::AbstractDict)
     bt = get(tags, "building", "")
@@ -99,21 +103,40 @@ function classify_building(tags::AbstractDict)
            "construction", "barn", "greenhouse", "hut", "cabin",
            "carport", "parking") && return nothing
 
+    # Priority 1: amenity tag → SHOP (services)
+    amenity = get(tags, "amenity", "")
+    if !isempty(amenity) && amenity ∉ ("parking", "bench", "waste_basket", "bicycle_parking")
+        return SHOP
+    end
+
+    # Priority 2: shop tag → SHOP (retail)
+    shop = get(tags, "shop", "")
+    if !isempty(shop)
+        return SHOP
+    end
+
+    # Priority 3: leisure tag → PARK
+    leisure = get(tags, "leisure", "")
+    if leisure in ("park", "garden", "playground", "sports_centre", "pitch")
+        return PARK
+    end
+
+    # Priority 4: building tag classification
     # Residential
     bt in ("residential", "apartments", "house", "detached",
            "semidetached_house", "terrace", "dormitory", "farm",
            "yes") && return RESIDENTIAL
 
-    # Commercial / services
+    # Shop / services (was COMMERCIAL)
     bt in ("commercial", "retail", "office", "school", "hospital",
            "public", "civic", "university", "kindergarten", "hotel",
            "church", "chapel", "train_station", "fire_station",
            "government", "library", "museum", "theatre",
-           "sports_centre") && return COMMERCIAL
+           "sports_centre") && return SHOP
 
-    # Industrial
+    # Work / industrial (was INDUSTRIAL)
     bt in ("industrial", "warehouse", "factory", "manufacture",
-           "hangar", "service") && return INDUSTRIAL
+           "hangar", "service") && return WORK
 
     # Default: if building tag exists but unrecognized, treat as residential
     # (most untagged buildings in Polish towns are residential)
@@ -194,13 +217,14 @@ function compute_cell_building_stats(buildings::AbstractDict, grid::ZoneGrid)
     return stats
 end
 
-# ── Assign land use from building dominance ──────────────────────────────────
+# ── Assign LandMix from building area fractions ─────────────────────────────
 
 """
     assign_land_use_from_buildings!(grid, stats, cfg)
 
-Set each cell's `land_use` based on which building type has the most
-footprint area in that cell.
+Set each cell's `land_mix` based on the fractional distribution of building
+footprint area by type. This gives genuinely mixed-use cells where multiple
+building types coexist (e.g. 60% residential + 30% shop + 10% work).
 
 Cells with no buildings:
 - Within 1.5 km of center → VACANT (potential infill)
@@ -217,22 +241,23 @@ function assign_land_use_from_buildings!(grid::ZoneGrid, stats::Matrix{CellBuild
         parcel.building_count = total_count
         parcel.building_area_m2 = total_area
 
+        # Count amenity/shop tagged buildings for the new fields
+        parcel.shop_count = get(cell.count_by_type, SHOP, 0)
+        parcel.amenity_count = parcel.shop_count  # amenities classified as SHOP
+
         if total_area > 0.0
-            # Dominant building type by area wins
-            dominant_lu = RESIDENTIAL
-            max_area = 0.0
-            for (lu, area) in cell.area_by_type
-                if area > max_area
-                    max_area = area
-                    dominant_lu = lu
-                end
+            # Compute fractional mix from building area distribution
+            fracs = Vector{Float64}(undef, 6)
+            for i in 1:6
+                lu = LandUse(i - 1)
+                fracs[i] = get(cell.area_by_type, lu, 0.0) / total_area
             end
-            parcel.land_use = dominant_lu
+            parcel.land_mix = NTuple{6, Float64}(Tuple(fracs))
         else
             # No buildings: distance-based fallback
             d_km = haversine_km(parcel.center_lat, parcel.center_lon,
                                 cfg.center_lat, cfg.center_lon)
-            parcel.land_use = d_km < 1.5 ? VACANT : FARMLAND
+            parcel.land_mix = d_km < 1.5 ? pure_mix(VACANT) : pure_mix(FARMLAND)
         end
     end
 end
@@ -251,10 +276,10 @@ Assumptions (with sources):
   We use the footprint as a proxy for total floor area (conservative: assumes
   ~1 effective floor of living space per footprint m² for mixed housing stock).
 
-- **Commercial jobs**: 1 employee per 20 m² of floor area.
+- **SHOP (commercial) jobs**: 1 employee per 20 m² of floor area.
   BOMA (Building Owners and Managers Association) office/retail density standard.
 
-- **Industrial jobs**: 1 employee per 50 m² of floor area.
+- **WORK (industrial) jobs**: 1 employee per 50 m² of floor area.
   HCA (Homes and Communities Agency) Employment Densities Guide, 3rd ed., 2015.
 """
 function populate_from_buildings!(grid::ZoneGrid, stats::Matrix{CellBuildingStats})
@@ -271,10 +296,10 @@ function populate_from_buildings!(grid::ZoneGrid, stats::Matrix{CellBuildingStat
         parcel.population = pop
         total_pop += pop
 
-        # Commercial + Industrial → jobs
-        com_area = get(cell.area_by_type, COMMERCIAL, 0.0)
-        ind_area = get(cell.area_by_type, INDUSTRIAL, 0.0)
-        jobs = round(Int, com_area / 20.0) + round(Int, ind_area / 50.0)
+        # SHOP + WORK → jobs
+        shop_area = get(cell.area_by_type, SHOP, 0.0)
+        work_area = get(cell.area_by_type, WORK, 0.0)
+        jobs = round(Int, shop_area / 20.0) + round(Int, work_area / 50.0)
         parcel.jobs = jobs
         total_jobs += jobs
     end

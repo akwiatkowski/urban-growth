@@ -80,15 +80,17 @@ function urban_model_step!(model)
     growth_per_step = max(1, round(Int, nagents(model) * 0.005))
     rng = abmrng(model)
     for _ in 1:growth_per_step
-        # New resident at random residential zone
+        # New resident at random residential zone (uses fractional threshold)
         grid = model.zone_grid
         residential = [(r, c) for r in 1:grid.rows, c in 1:grid.cols
-                       if grid.parcels[r, c].land_use == RESIDENTIAL]
+                       if has_use(grid.parcels[r, c].land_mix, RESIDENTIAL)]
         isempty(residential) && continue
 
         home = residential[rand(rng, 1:length(residential))]
         work_zones = [(r, c) for r in 1:grid.rows, c in 1:grid.cols
-                      if grid.parcels[r, c].land_use in (COMMERCIAL, INDUSTRIAL, RESIDENTIAL)]
+                      if has_use(grid.parcels[r, c].land_mix, SHOP) ||
+                         has_use(grid.parcels[r, c].land_mix, WORK) ||
+                         has_use(grid.parcels[r, c].land_mix, RESIDENTIAL)]
         work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
 
         pos = random_position(model)

@@ -10,8 +10,8 @@ using UrbanGrowth
 const LAND_USE_COLORS = Dict(
     FARMLAND    => RGBAf(0.4, 0.7, 0.2, 0.3),   # green
     RESIDENTIAL => RGBAf(0.9, 0.8, 0.3, 0.35),   # yellow
-    COMMERCIAL  => RGBAf(0.9, 0.3, 0.3, 0.4),    # red
-    INDUSTRIAL  => RGBAf(0.6, 0.4, 0.7, 0.35),   # purple
+    SHOP        => RGBAf(0.9, 0.3, 0.3, 0.4),    # red (was COMMERCIAL)
+    WORK        => RGBAf(0.6, 0.4, 0.7, 0.35),   # purple (was INDUSTRIAL)
     PARK        => RGBAf(0.2, 0.8, 0.4, 0.3),    # bright green
     VACANT      => RGBAf(0.7, 0.7, 0.7, 0.2),    # gray
 )
@@ -44,19 +44,19 @@ end
 """
     compute_land_colors(grid) -> Matrix{Float64}
 
-Convert land use to numeric values for the heatmap colormap.
+Convert dominant land use to numeric values for the heatmap colormap.
 """
 function compute_land_colors(grid::ZoneGrid)
     colors = Matrix{Float64}(undef, grid.cols, grid.rows)
     for r in 1:grid.rows, c in 1:grid.cols
-        lu = grid.parcels[r, c].land_use
+        lu = dominant_use(grid.parcels[r, c])
         colors[c, r] = if lu == FARMLAND
             0.0
         elseif lu == RESIDENTIAL
             1.0
-        elseif lu == COMMERCIAL
+        elseif lu == SHOP
             2.0
-        elseif lu == INDUSTRIAL
+        elseif lu == WORK
             3.0
         elseif lu == PARK
             4.0

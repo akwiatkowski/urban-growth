@@ -1,39 +1,61 @@
 <!-- Generated and maintained by Claude -->
 
-# Urban Growth ABM - Implementation Progress
+# Urban Growth ABM v2 — Refactor Progress
 
-## Phase 1: OSM + Map + Agents on Roads
-- [x] Project structure (dirs, Project.toml, mise.toml, .env, .gitignore)
-- [x] Type definitions (config, land, agents, transport)
-- [x] OSM loader (download + parse via LightOSM)
-- [x] Zone grid overlay
-- [x] Land dynamics + economics
-- [x] Agent behaviors (resident, business, decisions)
-- [x] Transport (OD matrix, heuristic, optimizer)
-- [x] Simulation core (model_init, step_functions, collectors)
-- [x] Visualization (map_view, land_overlay, bus_routes, metrics_panel, dashboard)
-- [x] Scripts (run_simulation, run_policy_compare)
-- [x] Tests (runtests.jl)
-- [x] Install dependencies and verify compilation
-- [x] Run tests
-- [x] Verify GLMakie dashboard launches
+## Phase 1: 50m Grid + Mixed Land Use + Rename Types
+- [x] Rename enum: COMMERCIAL → SHOP, INDUSTRIAL → WORK
+- [x] LandMix struct (NTuple{6, Float64}) with helpers: pure_mix, fraction, dominant_use, has_use
+- [x] LandParcel: land_use field → land_mix field, added amenity_count, shop_count
+- [x] Config: grid_cell_size_m 200 → 50
+- [x] SUPER_ZONE_SIZE: 5 → 20 (keeps ~1km super-zones at 50m)
+- [x] Zone grid: KDTree from NearestNeighbors.jl for assign_nearest_nodes!
+- [x] Building loader: produce LandMix per cell (fractional), enhanced classify_building (amenity/shop/leisure tags)
+- [x] Economics: weighted land use multiplier from LandMix fractions
+- [x] Land dynamics: transitions update LandMix (80/20 blend), zone_penalty uses dominant_use
+- [x] Resident: green/service access from fractional LandMix sums
+- [x] Business: zone_bonus from fraction(mix, SHOP) — continuous, not binary
+- [x] Model init: placement uses has_use() for fractional matching
+- [x] Step functions: growth spawning uses has_use()
+- [x] Collectors: sprawl/land counts use fractional data
+- [x] UrbanGrowth.jl: updated exports (SHOP, WORK, LandMix, helpers)
+- [x] Visualization: updated LAND_USE_COLORS, dashboard legend
+- [x] Tests: all 87 pass, headless 5-step smoke test verified
+- [x] Bus optimizer: transit score radius 3→10 cells (500m at 50m resolution)
 
-## Phase 2: Zone Grid + Growth Dynamics
-- [x] Land value model implementation
-- [x] Development pressure computation
-- [x] Land use transitions
-- [x] Resident satisfaction + relocation
+## Phase 2: Enhanced OSM Data (Parks, Amenities, POIs)
+- [ ] New file: src/world/osm_poi_loader.jl (Overpass API download)
+- [ ] Integrate POIs into grid (parks→PARK fraction, shops/amenities→SHOP)
+- [ ] Enhanced building classification (amenity/shop/leisure priority)
+- [ ] Include in module
 
-## Phase 3: Bus Routes + Optimization
-- [x] OD matrix from commuter patterns
-- [x] Heuristic route generation
-- [x] JuMP MILP optimizer
-- [x] Transit score feedback to land values
-- [x] Mode choice (car/bus/walk)
+## Phase 3: Walk/Car/Bus Transport Realism
+- [ ] Walk network download
+- [ ] Spatial index infrastructure (KDTree for cells + OSM nodes)
+- [ ] Graph-based commute time
+- [ ] Mode choice with real distances
+- [ ] Smart OD connections (gravity model)
+- [ ] Model init updates
 
-## Phase 4: Dashboard + Polish
-- [x] KPI gauges
-- [x] Time-series charts
-- [x] Play/pause + speed controls
-- [x] Policy comparison script
-- [x] Final integration testing (headless 20-step run verified)
+## Phase 4: Bus Routes on Real Roads with Loops
+- [ ] Loop route generation on drive graph
+- [ ] Greedy stop placement for coverage
+- [ ] path_nodes populated from real roads
+- [ ] Optimizer: real distance cost, population coverage
+- [ ] Visualization: draw path_nodes on roads
+
+## Phase 5: Dashboard — 85% Map
+- [ ] Layout: 85% map + sidebar KPIs + mini chart
+- [ ] Mixed-use RGBA color overlay from LandMix
+- [ ] Compact metrics sidebar
+
+## Phase 6: Metal.jl GPU Acceleration
+- [ ] GPU-backed grid operations
+- [ ] Land value, dev pressure, transit score on GPU
+- [ ] Visualization color blending on GPU
+- [ ] Graceful CPU fallback
+
+## Phase 7: Performance Tuning + Integration
+- [ ] Pre-cached cell lists
+- [ ] Shortest path cache
+- [ ] Benchmark targets
+- [ ] Integration test

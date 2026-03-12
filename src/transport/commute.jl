@@ -8,8 +8,8 @@ concentrate demand enough to make bus routes viable even at low population.
 
 using SparseArrays
 
-# Super-zone size: 5x5 grid cells = ~1km blocks at 200m resolution
-const SUPER_ZONE_SIZE = 5
+# Super-zone size: 20x20 grid cells = ~1km blocks at 50m resolution
+const SUPER_ZONE_SIZE = 20
 
 """
     compute_od_matrix(model) -> (SparseMatrixCSC{Int, Int}, Int, Int)

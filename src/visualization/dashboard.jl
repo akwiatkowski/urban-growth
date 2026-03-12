@@ -53,7 +53,7 @@ function run_dashboard(model; speed::Float64=0.3)
          PolyElement(color = RGBAf(0.9, 0.8, 0.3, 0.5)),
          PolyElement(color = RGBAf(0.9, 0.3, 0.3, 0.5)),
          PolyElement(color = RGBAf(0.4, 0.7, 0.2, 0.5))],
-        ["Residents", "Businesses", "Residential", "Commercial", "Farmland"],
+        ["Residents", "Businesses", "Residential", "Shop", "Farmland"],
         orientation = :horizontal, framevisible = false, labelsize = 11
     )
 

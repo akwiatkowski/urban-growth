@@ -43,8 +43,9 @@ include("simulation/model_init.jl")
 
 # Public API
 export SimConfig, load_config
-export LandUse, FARMLAND, RESIDENTIAL, COMMERCIAL, INDUSTRIAL, PARK, VACANT
-export LandParcel, ZoneGrid
+export LandUse, FARMLAND, RESIDENTIAL, SHOP, WORK, PARK, VACANT
+export LandMix, LandParcel, ZoneGrid
+export pure_mix, fraction, dominant_use, has_use
 export Resident, Business
 export BusStop, BusRoute, TransitSystem
 export initialize_model, get_osm_bounds

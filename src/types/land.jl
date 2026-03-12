@@ -1,44 +1,134 @@
 """
-Land use types, parcels, and the zone grid that overlays the OSM area.
+Land use types, mixed-use fractions, parcels, and the zone grid overlay.
+
+## Land use taxonomy
+- FARMLAND: agricultural land, open fields
+- RESIDENTIAL: housing (detached, apartments, terraces)
+- SHOP: commercial/retail/services (shops, offices, schools, hospitals)
+- WORK: industrial/warehouse/factory (employment-generating non-retail)
+- PARK: green space, recreation, forests, water
+- VACANT: undeveloped land available for infill
 """
 
 @enum LandUse begin
-    FARMLAND
-    RESIDENTIAL
-    COMMERCIAL
-    INDUSTRIAL
-    PARK
-    VACANT
+    FARMLAND      # 0 → index 1 in LandMix
+    RESIDENTIAL   # 1 → index 2
+    SHOP          # 2 → index 3  (was COMMERCIAL)
+    WORK          # 3 → index 4  (was INDUSTRIAL)
+    PARK          # 4 → index 5
+    VACANT        # 5 → index 6
 end
+
+# ── LandMix: fractional land use per cell ────────────────────────────────────
+
+"""
+    LandMix = NTuple{6, Float64}
+
+Fractional land use composition for a grid cell. Each element is the fraction
+(0.0–1.0) of that land use type, indexed by `Int(lu) + 1`.
+
+Order: (FARMLAND, RESIDENTIAL, SHOP, WORK, PARK, VACANT)
+
+Fractions should sum to ≈1.0 but this is not strictly enforced — small
+floating-point deviations are acceptable.
+"""
+const LandMix = NTuple{6, Float64}
+
+"""
+    EMPTY_MIX
+
+A LandMix with all zeros — used as a starting point before building data.
+"""
+const EMPTY_MIX = ntuple(_ -> 0.0, 6)
+
+"""
+    pure_mix(lu::LandUse) -> LandMix
+
+Create a LandMix that is 100% one land use type.
+"""
+function pure_mix(lu::LandUse)
+    idx = Int(lu) + 1
+    return ntuple(i -> i == idx ? 1.0 : 0.0, 6)
+end
+
+"""
+    fraction(mix::LandMix, lu::LandUse) -> Float64
+
+Get the fraction of a specific land use in the mix.
+"""
+fraction(mix::LandMix, lu::LandUse) = mix[Int(lu) + 1]
+
+"""
+    dominant_use(mix::LandMix) -> LandUse
+
+Return the land use type with the highest fraction in the mix.
+Ties broken by enum order (lower enum value wins).
+"""
+function dominant_use(mix::LandMix)
+    best_idx = 1
+    best_val = mix[1]
+    for i in 2:6
+        if mix[i] > best_val
+            best_val = mix[i]
+            best_idx = i
+        end
+    end
+    return LandUse(best_idx - 1)
+end
+
+"""
+    has_use(mix::LandMix, lu::LandUse; threshold::Float64=0.05) -> Bool
+
+Check whether a land use type is present above the given threshold.
+"""
+has_use(mix::LandMix, lu::LandUse; threshold::Float64=0.05) =
+    fraction(mix, lu) >= threshold
+
+# ── LandParcel ───────────────────────────────────────────────────────────────
 
 """
     LandParcel
 
-Represents one grid cell in the zone overlay. Tracks land use, population,
-jobs, value, and development pressure for a ~200m x 200m area.
+Represents one grid cell in the zone overlay. Tracks mixed land use fractions,
+population, jobs, value, and development pressure for a ~50m × 50m area.
 """
 mutable struct LandParcel
-    land_use::LandUse
+    land_mix::LandMix                 # fractional land use composition
     population::Int
     jobs::Int
-    land_value::Float64           # PLN/m²
-    development_pressure::Float64 # 0-1
-    transit_score::Float64        # 0-1, proximity to bus routes weighted by frequency
-    center_lat::Float64           # geographic center of this cell
+    land_value::Float64               # PLN/m²
+    development_pressure::Float64     # 0-1
+    transit_score::Float64            # 0-1, proximity to bus routes weighted by frequency
+    center_lat::Float64               # geographic center of this cell
     center_lon::Float64
-    nearest_node::Int             # nearest OSM graph node ID (0 if unset)
-    building_count::Int           # number of OSM buildings in this cell
-    building_area_m2::Float64     # total building footprint area in m²
+    nearest_node::Int                 # nearest OSM graph node ID (0 if unset)
+    building_count::Int               # number of OSM buildings in this cell
+    building_area_m2::Float64         # total building footprint area in m²
+    amenity_count::Int                # number of amenity POIs in this cell
+    shop_count::Int                   # number of shop POIs in this cell
 end
 
 LandParcel(lu::LandUse, lat::Float64, lon::Float64) = LandParcel(
-    lu, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0
+    pure_mix(lu), 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0
 )
+
+LandParcel(mix::LandMix, lat::Float64, lon::Float64) = LandParcel(
+    mix, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0
+)
+
+"""
+    dominant_use(p::LandParcel) -> LandUse
+
+Convenience: get the dominant land use of a parcel's mix.
+"""
+dominant_use(p::LandParcel) = dominant_use(p.land_mix)
+
+# ── ZoneGrid ─────────────────────────────────────────────────────────────────
 
 """
     ZoneGrid
 
-Coarse grid overlaid on the OSM area. Each cell is a LandParcel.
+Grid overlaid on the OSM area. Each cell is a LandParcel.
 `rows` and `cols` define the grid dimensions. `parcels` is stored row-major.
 """
 struct ZoneGrid

@@ -93,16 +93,17 @@ end
 
 Place initial residents on the road network, distributed according to
 the initial land use pattern (more residents near the town center).
+Uses `has_use` to find cells with residential fraction above threshold.
 """
 function place_residents!(model, cfg::SimConfig, rng)
     grid = model.zone_grid
 
-    # Collect residential zones with placement weights
+    # Collect zones with residential use (fractional, threshold 5%)
     residential_zones = Tuple{Int,Int}[]
     weights = Float64[]
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
-        if p.land_use in (RESIDENTIAL, COMMERCIAL)
+        if has_use(p.land_mix, RESIDENTIAL) || has_use(p.land_mix, SHOP)
             push!(residential_zones, (r, c))
             if cfg.use_osm_buildings && p.population > 0
                 # Weight by building-derived population (realistic density)
@@ -135,10 +136,11 @@ function place_residents!(model, cfg::SimConfig, rng)
     total_w = sum(weights)
     weights ./= total_w
 
-    # Collect business/commercial zones for work destinations
+    # Collect work zones: cells with SHOP, WORK, or RESIDENTIAL fraction
     work_zones = Tuple{Int,Int}[]
     for r in 1:grid.rows, c in 1:grid.cols
-        if grid.parcels[r, c].land_use in (COMMERCIAL, INDUSTRIAL, RESIDENTIAL)
+        mix = grid.parcels[r, c].land_mix
+        if has_use(mix, SHOP) || has_use(mix, WORK) || has_use(mix, RESIDENTIAL)
             push!(work_zones, (r, c))
         end
     end
@@ -176,14 +178,16 @@ end
 """
     place_businesses!(model, cfg, rng)
 
-Place business agents in commercial and mixed-use zones.
+Place business agents in zones with SHOP or WORK fractions.
 """
 function place_businesses!(model, cfg::SimConfig, rng)
     grid = model.zone_grid
 
+    # Zones with SHOP or WORK presence
     commercial_zones = Tuple{Int,Int}[]
     for r in 1:grid.rows, c in 1:grid.cols
-        if grid.parcels[r, c].land_use in (COMMERCIAL, INDUSTRIAL)
+        mix = grid.parcels[r, c].land_mix
+        if has_use(mix, SHOP) || has_use(mix, WORK)
             push!(commercial_zones, (r, c))
         end
     end
@@ -192,7 +196,7 @@ function place_businesses!(model, cfg::SimConfig, rng)
     mixed_zones = Tuple{Int,Int}[]
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
-        if p.land_use == RESIDENTIAL
+        if has_use(p.land_mix, RESIDENTIAL)
             d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
             if d < 2.0
                 push!(mixed_zones, (r, c))

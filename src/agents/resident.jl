@@ -43,8 +43,8 @@ Resident utility function:
 
 - t: commute time in minutes; 90 min is the "misery threshold"
 - rent: estimated from land value of home zone (proxy: land_value * 2.0 for monthly rent)
-- green: fraction of PARK/FARMLAND in neighborhood
-- service: fraction of COMMERCIAL zones in neighborhood (proxy for services)
+- green: sum of PARK + FARMLAND fractions in neighborhood (fractional from LandMix)
+- service: sum of SHOP fractions in neighborhood (fractional from LandMix)
 """
 function compute_satisfaction(model, agent::Resident)
     cfg = model.config
@@ -59,25 +59,24 @@ function compute_satisfaction(model, agent::Resident)
     monthly_rent = home.land_value * 50.0 * 0.01  # 1% of property value per month
     rent_util = max(0.0, 1.0 - monthly_rent / agent.income)
 
-    # Green access: fraction of green land in 3x3 neighborhood
-    green_count = 0
-    service_count = 0
+    # Green and service access from LandMix fractions in neighborhood
+    # Radius 4 cells × 50m = 200m physical radius (same as old 2-cell × 200m)
+    green_sum = 0.0
+    service_sum = 0.0
     total_count = 0
     hr, hc = agent.home_zone
-    for dr in -2:2, dc in -2:2
+    for dr in -4:4, dc in -4:4
         nr, nc = hr + dr, hc + dc
         if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-            p = grid.parcels[nr, nc]
+            mix = grid.parcels[nr, nc].land_mix
+            green_sum += fraction(mix, PARK) + fraction(mix, FARMLAND)
+            service_sum += fraction(mix, SHOP)
             total_count += 1
-            if p.land_use in (PARK, FARMLAND)
-                green_count += 1
-            elseif p.land_use == COMMERCIAL
-                service_count += 1
-            end
         end
     end
-    green_access = total_count > 0 ? green_count / total_count : 0.0
-    service_access = total_count > 0 ? service_count / total_count : 0.0
+    # Average fractional green/service across neighborhood cells
+    green_access = total_count > 0 ? green_sum / total_count : 0.0
+    service_access = total_count > 0 ? service_sum / total_count : 0.0
 
     U = cfg.w_commute * commute_util +
         cfg.w_rent * rent_util +
@@ -109,7 +108,7 @@ function maybe_relocate!(model, agent::Resident)
         r = rand(1:grid.rows)
         c = rand(1:grid.cols)
         p = grid.parcels[r, c]
-        p.land_use != RESIDENTIAL && continue
+        has_use(p.land_mix, RESIDENTIAL) || continue
 
         # Score: proximity to work, reasonable land value
         d_work = haversine_km(p.center_lat, p.center_lon,
