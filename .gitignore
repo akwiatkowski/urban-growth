@@ -1,0 +1,6 @@
+.env
+Manifest.toml
+*.osm
+*.pbf
+data/
+.DS_Store

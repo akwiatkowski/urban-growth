@@ -1,0 +1,27 @@
+"""
+Main entry point: initialize the model and launch the interactive dashboard.
+
+Usage:
+    mise exec -- julia --project=. scripts/run_simulation.jl
+"""
+
+using UrbanGrowth
+
+# Visualization modules (loaded separately to keep core module lightweight)
+include(joinpath(@__DIR__, "..", "src", "visualization", "map_view.jl"))
+include(joinpath(@__DIR__, "..", "src", "visualization", "land_overlay.jl"))
+include(joinpath(@__DIR__, "..", "src", "visualization", "bus_routes.jl"))
+include(joinpath(@__DIR__, "..", "src", "visualization", "metrics_panel.jl"))
+include(joinpath(@__DIR__, "..", "src", "visualization", "dashboard.jl"))
+
+@info "Initializing Urban Growth simulation..."
+model = initialize_model()
+
+@info "Launching dashboard..."
+fig = run_dashboard(model)
+
+# Keep the script alive while the window is open
+if !isinteractive()
+    @info "Press Ctrl+C to exit"
+    wait(fig.scene)
+end

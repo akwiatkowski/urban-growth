@@ -1,0 +1,23 @@
+"""
+Agent definitions for the urban growth ABM.
+Uses Agents.jl @agent macro with OSMAgent base for movement on road networks.
+"""
+
+using Agents
+
+@agent struct Resident(OSMAgent)
+    income::Float64              # Monthly income (PLN)
+    home_zone::Tuple{Int,Int}    # (row, col) in ZoneGrid
+    work_zone::Tuple{Int,Int}    # (row, col) in ZoneGrid
+    satisfaction::Float64        # 0-1, below threshold triggers relocation
+    commute_mode::Symbol         # :car, :bus, :walk
+    commute_time::Float64        # Minutes (computed from graph)
+    years_at_location::Int       # Inertia factor — moving has cost
+end
+
+@agent struct Business(OSMAgent)
+    sector::Symbol               # :retail, :office, :industrial, :service
+    employees::Int
+    revenue::Float64
+    zone::Tuple{Int,Int}         # (row, col) in ZoneGrid
+end
