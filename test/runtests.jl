@@ -363,6 +363,50 @@ using UrbanGrowth
         @test length(walk_graph.nodes) > 0
     end
 
+    @testset "Integration: Headless 20-Step Run" begin
+        using Agents
+
+        model = initialize_model(; seed=42)
+        initial_agents = nagents(model)
+
+        @test initial_agents > 0
+        @test model.zone_grid !== nothing
+        @test model.zone_grid.rows == 200
+        @test model.zone_grid.cols == 200
+
+        # Cached cell lists should be populated
+        @test !isempty(model.residential_cells)
+        @test !isempty(model.work_cells)
+
+        # Run 20 steps (5 years at 4 steps/year)
+        for _ in 1:20
+            Agents.step!(model, 1)
+        end
+
+        # Metrics were collected for all 20 steps
+        @test length(model.metrics_history[:population]) == 20
+        @test length(model.metrics_history[:avg_commute]) == 20
+        @test length(model.metrics_history[:avg_satisfaction]) == 20
+        @test length(model.metrics_history[:sprawl_index]) == 20
+
+        # All metrics are finite (no NaN/Inf)
+        for (key, vals) in model.metrics_history
+            @test all(isfinite, vals) || @warn "Non-finite in $key"
+        end
+
+        # Population grew (2% annual growth over 5 years)
+        @test model.metrics_history[:population][end] > model.metrics_history[:population][1]
+
+        # Bus routes optimized (runs at step 4, 8, 12, 16, 20)
+        for route in model.transit.routes
+            route.active || continue
+            # All path nodes exist in the OSM drive graph
+            for nid in route.path_nodes
+                @test haskey(model.osm_graph_drive.nodes, nid)
+            end
+        end
+    end
+
     @testset "GPU Acceleration" begin
         @test UrbanGrowth.GPU_AVAILABLE isa Bool
 

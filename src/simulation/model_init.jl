@@ -55,6 +55,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
             :osm_graph_walk => osm_graph_walk,
             :spatial_index => nothing,      # set after grid creation
             :gpu_state => nothing,         # set if Metal GPU available
+            :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
+            :work_cells => Tuple{Int,Int}[],         # cached, rebuilt on transitions
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -86,6 +88,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
             @warn "GPU init failed, using CPU" exception=e
         end
     end
+
+    # Build cached cell lists for fast agent spawning
+    rebuild_cell_caches!(model)
 
     # When using buildings: override agent counts from building-derived population
     if cfg.use_osm_buildings

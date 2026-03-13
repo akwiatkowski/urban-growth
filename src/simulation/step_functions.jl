@@ -4,6 +4,31 @@ Each step represents 1 quarter (3 months).
 """
 
 """
+    rebuild_cell_caches!(model)
+
+Rebuild cached cell lists (residential_cells, work_cells) from current grid state.
+Called at init and after land transitions to avoid scanning all 40k cells each step.
+"""
+function rebuild_cell_caches!(model)
+    grid = model.zone_grid
+    res = Tuple{Int,Int}[]
+    work = Tuple{Int,Int}[]
+
+    for r in 1:grid.rows, c in 1:grid.cols
+        mix = grid.parcels[r, c].land_mix
+        if has_use(mix, RESIDENTIAL)
+            push!(res, (r, c))
+        end
+        if has_use(mix, SHOP) || has_use(mix, WORK) || has_use(mix, RESIDENTIAL)
+            push!(work, (r, c))
+        end
+    end
+
+    model.residential_cells = res
+    model.work_cells = work
+end
+
+"""
     urban_agent_step!(agent, model)
 
 Dispatch agent step based on agent type.
@@ -84,6 +109,9 @@ function urban_model_step!(model)
     end
     apply_land_transitions!(grid, cfg)
 
+    # Rebuild cached cell lists after transitions (only if transitions occurred)
+    rebuild_cell_caches!(model)
+
     # Bus route optimization (every bus_reoptimize_interval steps = annually)
     if model.step_count % cfg.bus_reoptimize_interval == 0 && model.step_count > 0
         optimize_routes!(model)
@@ -94,18 +122,15 @@ function urban_model_step!(model)
     # (GUS data: gmina Pobiedziska grew ~2%/year 2010-2020)
     growth_per_step = max(1, round(Int, nagents(model) * 0.005))
     rng = abmrng(model)
+
+    # Use cached cell lists instead of scanning all 40k cells each iteration
+    residential = model.residential_cells
+    work_zones = model.work_cells
+
     for _ in 1:growth_per_step
-        # New resident at random residential zone (uses fractional threshold)
-        grid = model.zone_grid
-        residential = [(r, c) for r in 1:grid.rows, c in 1:grid.cols
-                       if has_use(grid.parcels[r, c].land_mix, RESIDENTIAL)]
         isempty(residential) && continue
 
         home = residential[rand(rng, 1:length(residential))]
-        work_zones = [(r, c) for r in 1:grid.rows, c in 1:grid.cols
-                      if has_use(grid.parcels[r, c].land_mix, SHOP) ||
-                         has_use(grid.parcels[r, c].land_mix, WORK) ||
-                         has_use(grid.parcels[r, c].land_mix, RESIDENTIAL)]
         work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
 
         pos = random_position(model)

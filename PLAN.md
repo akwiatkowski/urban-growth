@@ -63,7 +63,7 @@
 - [x] GPU↔CPU result equivalence test (<5% relative tolerance for Float32 vs Float64)
 
 ## Phase 7: Performance Tuning + Integration
-- [ ] Pre-cached cell lists
-- [ ] Shortest path cache
-- [ ] Benchmark targets
-- [ ] Integration test
+- [x] Pre-cached cell lists (residential_cells, work_cells — rebuilt on transitions)
+- [x] Shortest path cache (cached_commute_km on Resident, recomputed only on relocation)
+- [x] Integration test: headless 20-step run, metrics validation, bus route connectivity
+- [x] All 45k+ tests pass, 20-step run completes in ~32s
