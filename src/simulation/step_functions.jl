@@ -94,15 +94,17 @@ function urban_model_step!(model)
         work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
 
         pos = random_position(model)
-        add_agent!(pos, Resident, model;
+        agent = add_agent!(pos, Resident, model;
             income = 2500.0 + 5000.0 * rand(rng),
             home_zone = home,
             work_zone = work,
             satisfaction = 0.5,
             commute_mode = :car,
             commute_time = 30.0,
-            years_at_location = 0
+            years_at_location = 0,
+            cached_commute_km = 0.0
         )
+        compute_commute_distance!(model, agent)
         grid.parcels[home...].population += 1
     end
 

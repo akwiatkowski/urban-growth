@@ -10,9 +10,12 @@ using Random
 
 Build the complete simulation model:
 1. Load OSM data → create OpenStreetMapSpace
-2. Create zone grid overlay
-3. Place initial resident and business agents on the road network
-4. Initialize land values and transit system
+2. Download walk network
+3. Create zone grid overlay (with buildings + POIs)
+4. Build spatial index
+5. Place agents using gravity OD model
+6. Compute graph-based commute distances
+7. Initialize land values and transit system
 """
 function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
     rng = Random.MersenneTwister(seed)
@@ -24,11 +27,19 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
     # Download/load OSM data
     osm_path = download_osm_data(cfg)
 
-    # Create the Agents.jl OpenStreetMap space
+    # Download walk network (separate file with pedestrian paths)
+    walk_path = download_walk_network(cfg)
+
+    # Create the Agents.jl OpenStreetMap space (uses drive network)
     space = OpenStreetMapSpace(osm_path)
 
+    # Load both graph types for routing
+    osm_graph_drive = load_osm_graph(osm_path)
+    osm_graph_walk = load_osm_graph(walk_path)
+
+    @info "Graphs loaded" drive_nodes=length(osm_graph_drive.nodes) walk_nodes=length(osm_graph_walk.nodes)
+
     # Create ABM with both agent types
-    # Agents.jl v7 requires agent_step!/model_step! as keyword args
     model = StandardABM(
         Union{Resident, Business}, space;
         agent_step! = urban_agent_step!,
@@ -37,9 +48,12 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
         warn = false,
         properties = Dict(
             :config => cfg,
-            :zone_grid => nothing,    # set after creation
+            :zone_grid => nothing,          # set after creation
             :transit => TransitSystem(),
             :step_count => 0,
+            :osm_graph_drive => osm_graph_drive,
+            :osm_graph_walk => osm_graph_walk,
+            :spatial_index => nothing,      # set after grid creation
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -53,20 +67,20 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
         )
     )
 
-    # Load OSM graph for zone grid node assignment
-    osm_graph = load_osm_graph(osm_path)
-
-    # Create zone grid (building data loaded inside if use_osm_buildings)
-    grid = create_zone_grid(cfg, osm_graph)
+    # Create zone grid (building data + POIs loaded inside)
+    grid = create_zone_grid(cfg, osm_graph_drive)
     model.zone_grid = grid
+
+    # Build spatial index for proximity queries
+    spatial_idx = build_spatial_index(grid, osm_graph_drive)
+    model.spatial_index = spatial_idx
 
     # When using buildings: override agent counts from building-derived population
     if cfg.use_osm_buildings
         total_pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)
         total_jobs = sum(grid.parcels[r, c].jobs for r in 1:grid.rows, c in 1:grid.cols)
 
-        # Cap agents to keep simulation tractable: 1 agent per ~10 real people
-        # (agent represents a household/firm, not an individual)
+        # 1 agent per ~10 real people (agent = household/firm)
         agent_scale = 10
         cfg.initial_residents = max(50, total_pop ÷ agent_scale)
         cfg.initial_businesses = max(10, total_jobs ÷ (agent_scale * 10))
@@ -77,11 +91,14 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
     # Initialize land values
     update_land_values!(grid, cfg)
 
-    # Place resident agents
+    # Place resident agents (gravity-weighted OD)
     place_residents!(model, cfg, rng)
 
     # Place business agents
     place_businesses!(model, cfg, rng)
+
+    # Compute initial commute distances for all residents (graph-based, cached)
+    _init_commute_distances!(model)
 
     @info "Model initialized" residents=cfg.initial_residents businesses=cfg.initial_businesses grid_size=(grid.rows, grid.cols)
 
@@ -89,16 +106,34 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
 end
 
 """
+    _init_commute_distances!(model)
+
+Compute graph-based commute distances for all residents. Done once at init.
+Subsequent updates happen only on relocation.
+"""
+function _init_commute_distances!(model)
+    n = 0
+    for agent in allagents(model)
+        agent isa Resident || continue
+        compute_commute_distance!(model, agent)
+        n += 1
+    end
+    @info "Commute distances computed" agents=n
+end
+
+"""
     place_residents!(model, cfg, rng)
 
-Place initial residents on the road network, distributed according to
-the initial land use pattern (more residents near the town center).
-Uses `has_use` to find cells with residential fraction above threshold.
+Place initial residents using a gravity model for work zone assignment:
+  weight = (jobs + 1) × (shop_frac + work_frac) / (1 + d²)
+
+This produces realistic OD patterns where residents commute to nearby
+employment centers rather than random zones.
 """
 function place_residents!(model, cfg::SimConfig, rng)
     grid = model.zone_grid
 
-    # Collect zones with residential use (fractional, threshold 5%)
+    # Collect residential zones with placement weights
     residential_zones = Tuple{Int,Int}[]
     weights = Float64[]
     for r in 1:grid.rows, c in 1:grid.cols
@@ -106,7 +141,6 @@ function place_residents!(model, cfg::SimConfig, rng)
         if has_use(p.land_mix, RESIDENTIAL) || has_use(p.land_mix, SHOP)
             push!(residential_zones, (r, c))
             if cfg.use_osm_buildings && p.population > 0
-                # Weight by building-derived population (realistic density)
                 push!(weights, Float64(p.population))
             else
                 d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
@@ -126,7 +160,8 @@ function place_residents!(model, cfg::SimConfig, rng)
                 satisfaction = 0.5,
                 commute_mode = :car,
                 commute_time = 30.0,
-                years_at_location = rand(rng, 0:10)
+                years_at_location = rand(rng, 0:10),
+                cached_commute_km = 0.0
             )
         end
         return
@@ -136,43 +171,89 @@ function place_residents!(model, cfg::SimConfig, rng)
     total_w = sum(weights)
     weights ./= total_w
 
-    # Collect work zones: cells with SHOP, WORK, or RESIDENTIAL fraction
+    # Build gravity-weighted work zone candidates
+    # weight = (jobs + 1) × (shop_frac + work_frac)
+    # Precompute work zone weights (distance applied per-resident)
     work_zones = Tuple{Int,Int}[]
+    work_attraction = Float64[]
     for r in 1:grid.rows, c in 1:grid.cols
         mix = grid.parcels[r, c].land_mix
         if has_use(mix, SHOP) || has_use(mix, WORK) || has_use(mix, RESIDENTIAL)
+            jobs = grid.parcels[r, c].jobs
+            attr = (jobs + 1) * (fraction(mix, SHOP) + fraction(mix, WORK) + 0.1)
             push!(work_zones, (r, c))
+            push!(work_attraction, attr)
         end
     end
-    isempty(work_zones) && (work_zones = residential_zones)
+    isempty(work_zones) && (work_zones = residential_zones; work_attraction = ones(length(residential_zones)))
 
     for _ in 1:cfg.initial_residents
-        # Pick home zone weighted by centrality
+        # Pick home zone weighted by population/centrality
         zone_idx = sample_weighted(rng, weights)
         home = residential_zones[zone_idx]
+        home_parcel = grid.parcels[home...]
 
-        # Pick work zone (biased toward commercial/center)
-        work = work_zones[rand(rng, 1:length(work_zones))]
+        # Pick work zone with gravity model: attraction / (1 + d²)
+        work = _gravity_sample_work(rng, home_parcel, work_zones, work_attraction, grid)
 
-        # Income: log-normal-ish distribution, mean ~5000 PLN
         income = 2500.0 + 5000.0 * rand(rng)
-
-        # Place on road near home zone
         pos = random_position(model)
 
-        agent = add_agent!(pos, Resident, model;
+        add_agent!(pos, Resident, model;
             income = income,
             home_zone = home,
             work_zone = work,
             satisfaction = 0.5,
             commute_mode = rand(rng) < 0.8 ? :car : :bus,
             commute_time = 30.0,
-            years_at_location = rand(rng, 0:10)
+            years_at_location = rand(rng, 0:10),
+            cached_commute_km = 0.0  # computed after placement
         )
 
-        # Update zone population
         grid.parcels[home...].population += 1
     end
+end
+
+"""
+    _gravity_sample_work(rng, home_parcel, work_zones, work_attraction, grid) -> Tuple{Int,Int}
+
+Sample a work zone using the gravity model:
+  P(work=j) ∝ attraction[j] / (1 + d(home, j)²)
+
+where d is the haversine distance in km. This produces realistic commute
+patterns — most people work near home, but some commute to distant employment centers.
+"""
+function _gravity_sample_work(rng, home_parcel, work_zones, work_attraction, grid)
+    # Compute gravity weights for a sample of candidates (avoid O(n) for all zones)
+    n_candidates = min(50, length(work_zones))
+    indices = rand(rng, 1:length(work_zones), n_candidates)
+
+    best_weight = 0.0
+    best_zone = work_zones[1]
+    total_weight = 0.0
+    cum_weights = Vector{Float64}(undef, n_candidates)
+
+    for (i, idx) in enumerate(indices)
+        wz = work_zones[idx]
+        wp = grid.parcels[wz...]
+        d = haversine_km(home_parcel.center_lat, home_parcel.center_lon,
+                         wp.center_lat, wp.center_lon)
+        w = work_attraction[idx] / (1.0 + d^2)
+        total_weight += w
+        cum_weights[i] = total_weight
+    end
+
+    # Weighted random selection
+    if total_weight > 0.0
+        r = rand(rng) * total_weight
+        for (i, cw) in enumerate(cum_weights)
+            if r <= cw
+                return work_zones[indices[i]]
+            end
+        end
+    end
+
+    return work_zones[indices[end]]
 end
 
 """
@@ -183,7 +264,6 @@ Place business agents in zones with SHOP or WORK fractions.
 function place_businesses!(model, cfg::SimConfig, rng)
     grid = model.zone_grid
 
-    # Zones with SHOP or WORK presence
     commercial_zones = Tuple{Int,Int}[]
     for r in 1:grid.rows, c in 1:grid.cols
         mix = grid.parcels[r, c].land_mix
@@ -192,7 +272,6 @@ function place_businesses!(model, cfg::SimConfig, rng)
         end
     end
 
-    # Also allow businesses in residential zones near center
     mixed_zones = Tuple{Int,Int}[]
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]

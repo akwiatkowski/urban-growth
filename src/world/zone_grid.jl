@@ -48,6 +48,10 @@ function create_zone_grid(cfg::SimConfig, osm_graph)
         assign_land_use_by_distance!(grid, cfg)
     end
 
+    # Enrich grid with POI data (parks, amenities, shops)
+    pois = download_poi_data(cfg)
+    integrate_pois_into_grid!(grid, pois)
+
     # Map each parcel to its nearest OSM graph node via KDTree
     assign_nearest_nodes!(grid, osm_graph)
 

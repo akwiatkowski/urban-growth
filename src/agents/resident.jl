@@ -3,36 +3,87 @@ Resident agent behavior: commuting, satisfaction evaluation, and relocation deci
 """
 
 """
-    compute_commute_time(model, agent::Resident) -> Float64
+    compute_commute_distance!(model, agent::Resident)
 
-Estimate commute time in minutes from home to work zone via the road network.
-Uses the OSM graph shortest path distance and assumes:
-- Car: average 40 km/h in mixed urban/rural (includes stops, traffic)
-- Bus: average 25 km/h (includes stop dwell time)
-- Walk: average 5 km/h
+Compute the shortest-path road distance from home to work using the OSM
+drive graph. Caches the result in `agent.cached_commute_km` — only call
+this on agent creation and relocation.
+
+Falls back to haversine × 1.3 if graph routing fails (e.g., disconnected nodes).
 """
-function compute_commute_time(model, agent::Resident)
+function compute_commute_distance!(model, agent::Resident)
     grid = model.zone_grid
     home = grid.parcels[agent.home_zone...]
     work = grid.parcels[agent.work_zone...]
 
-    # Straight-line distance as proxy (graph routing done only for bus optimization)
-    d_km = haversine_km(home.center_lat, home.center_lon,
-                        work.center_lat, work.center_lon)
+    # Straight-line distance as a baseline
+    d_straight = haversine_km(home.center_lat, home.center_lon,
+                              work.center_lat, work.center_lon)
 
-    # Road network detour factor: roads are ~1.3x straight-line in this area
-    # Source: Levinson & El-Geneidy (2009), J. Transport Geography, typical range 1.2-1.4
-    d_road_km = d_km * 1.3
+    # Try graph-based distance on drive network
+    osm_graph = model.osm_graph_drive
+    d_graph = graph_distance_km(osm_graph, home.nearest_node, work.nearest_node)
 
-    speed_kmh = if agent.commute_mode == :car
-        40.0
-    elseif agent.commute_mode == :bus
-        25.0  # lower due to stops and waiting time
-    else  # :walk
-        5.0
+    if isinf(d_graph) || d_graph < d_straight * 0.5
+        # Fallback when graph routing fails or returns unrealistically short distance
+        # (e.g. when home and work map to the same graph node but are in different cells).
+        # Detour factor 1.3: Levinson & El-Geneidy (2009), J. Transport Geography
+        d_km = d_straight * 1.3
+    else
+        d_km = d_graph
     end
 
-    return (d_road_km / speed_kmh) * 60.0  # convert hours to minutes
+    agent.cached_commute_km = d_km
+end
+
+"""
+    compute_commute_time(model, agent::Resident) -> Float64
+
+Compute commute time in minutes from cached road distance.
+Uses mode-specific speeds:
+- Car: 40 km/h (mixed urban/rural with stops and traffic)
+- Bus: walk to stop + wait + ride + walk from stop
+- Walk: 5 km/h
+
+For bus, the total time includes:
+  walk_to_stop (5 km/h, ~300m) + wait (headway/2) + ride (25 km/h) + walk_from_stop
+"""
+function compute_commute_time(model, agent::Resident)
+    d_km = agent.cached_commute_km
+
+    if agent.commute_mode == :car
+        # 40 km/h average in mixed urban/rural
+        return (d_km / 40.0) * 60.0
+    elseif agent.commute_mode == :bus
+        # Bus time = walk to stop + wait + ride + walk from stop
+        # Average walk to stop: ~300m at 5 km/h = 3.6 min
+        walk_time = 2.0 * (0.3 / 5.0) * 60.0  # both ends
+
+        # Wait time: half the headway. Average frequency from active routes.
+        avg_freq = _average_bus_frequency(model)
+        # freq = trips/day, headway = minutes between trips
+        # Assuming 16-hour operating day: headway = 960/freq minutes
+        wait_time = avg_freq > 0.0 ? (960.0 / avg_freq) / 2.0 : 30.0
+
+        # Ride: 25 km/h (lower than car due to stops)
+        ride_time = (d_km / 25.0) * 60.0
+
+        return walk_time + wait_time + ride_time
+    else  # :walk
+        return (d_km / 5.0) * 60.0
+    end
+end
+
+"""
+    _average_bus_frequency(model) -> Float64
+
+Average frequency (trips/day) across active bus routes.
+"""
+function _average_bus_frequency(model)
+    transit = model.transit
+    active = filter(r -> r.active, transit.routes)
+    isempty(active) && return 0.0
+    return sum(r.frequency for r in active) / length(active)
 end
 
 """
@@ -42,7 +93,7 @@ Resident utility function:
   U = w_commute*(1 - t/90) + w_rent*(1 - rent/income) + w_green*green + w_service*service
 
 - t: commute time in minutes; 90 min is the "misery threshold"
-- rent: estimated from land value of home zone (proxy: land_value * 2.0 for monthly rent)
+- rent: estimated from land value of home zone
 - green: sum of PARK + FARMLAND fractions in neighborhood (fractional from LandMix)
 - service: sum of SHOP fractions in neighborhood (fractional from LandMix)
 """
@@ -60,7 +111,7 @@ function compute_satisfaction(model, agent::Resident)
     rent_util = max(0.0, 1.0 - monthly_rent / agent.income)
 
     # Green and service access from LandMix fractions in neighborhood
-    # Radius 4 cells × 50m = 200m physical radius (same as old 2-cell × 200m)
+    # Radius 4 cells × 50m = 200m physical radius
     green_sum = 0.0
     service_sum = 0.0
     total_count = 0
@@ -74,7 +125,6 @@ function compute_satisfaction(model, agent::Resident)
             total_count += 1
         end
     end
-    # Average fractional green/service across neighborhood cells
     green_access = total_count > 0 ? green_sum / total_count : 0.0
     service_access = total_count > 0 ? service_sum / total_count : 0.0
 
@@ -89,8 +139,8 @@ end
 """
     maybe_relocate!(model, agent::Resident)
 
-If satisfaction is below threshold and agent has been at location > 2 years (8 steps),
-probabilistically relocate to a better zone.
+If satisfaction is below threshold and agent has been at location > 2 years,
+probabilistically relocate to a better zone. Recomputes cached commute distance.
 """
 function maybe_relocate!(model, agent::Resident)
     cfg = model.config
@@ -114,7 +164,6 @@ function maybe_relocate!(model, agent::Resident)
         d_work = haversine_km(p.center_lat, p.center_lon,
                               grid.parcels[agent.work_zone...].center_lat,
                               grid.parcels[agent.work_zone...].center_lon)
-        # Prefer closer to work, lower rent, some transit access
         score = -d_work + p.transit_score * 2.0 - p.land_value * 0.01
         if score > best_value
             best_value = score
@@ -123,12 +172,14 @@ function maybe_relocate!(model, agent::Resident)
     end
 
     if best_zone != agent.home_zone
-        # Move agent
         old_zone = agent.home_zone
         grid.parcels[old_zone...].population -= 1
         grid.parcels[best_zone...].population += 1
         agent.home_zone = best_zone
         agent.years_at_location = 0
+
+        # Recompute cached commute distance after relocation
+        compute_commute_distance!(model, agent)
 
         # Move on the OSM graph to the new zone's nearest node
         new_node = grid.parcels[best_zone...].nearest_node

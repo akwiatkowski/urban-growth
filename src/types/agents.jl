@@ -13,6 +13,7 @@ using Agents
     commute_mode::Symbol         # :car, :bus, :walk
     commute_time::Float64        # Minutes (computed from graph)
     years_at_location::Int       # Inertia factor — moving has cost
+    cached_commute_km::Float64   # Graph shortest-path distance, recomputed on relocation
 end
 
 @agent struct Business(OSMAgent)

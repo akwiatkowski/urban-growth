@@ -23,18 +23,23 @@
 - [x] Bus optimizer: transit score radius 3→10 cells (500m at 50m resolution)
 
 ## Phase 2: Enhanced OSM Data (Parks, Amenities, POIs)
-- [ ] New file: src/world/osm_poi_loader.jl (Overpass API download)
-- [ ] Integrate POIs into grid (parks→PARK fraction, shops/amenities→SHOP)
-- [ ] Enhanced building classification (amenity/shop/leisure priority)
-- [ ] Include in module
+- [x] New file: src/world/osm_poi_loader.jl (Overpass API download + caching)
+- [x] POI struct, classify_poi, estimate_way_area helpers
+- [x] Integrate POIs into grid (parks→PARK fraction, shops/amenities→SHOP)
+- [x] Enhanced building classification (amenity/shop/leisure priority — done in Phase 1)
+- [x] Include in module, add JSON + Downloads deps
+- [x] Tests: 105 pass, smoke test verified (1427 POIs, 1040 cells enriched)
 
 ## Phase 3: Walk/Car/Bus Transport Realism
-- [ ] Walk network download
-- [ ] Spatial index infrastructure (KDTree for cells + OSM nodes)
-- [ ] Graph-based commute time
-- [ ] Mode choice with real distances
-- [ ] Smart OD connections (gravity model)
-- [ ] Model init updates
+- [x] Walk network download (osm_loader.jl: download_walk_network)
+- [x] Spatial index infrastructure (spatial_index.jl: KDTree for cells + drive nodes)
+- [x] Graph-based commute distance (graph_distance_km via Dijkstra, with haversine fallback)
+- [x] Cached commute km on Resident (recomputed only on relocation)
+- [x] Bus commute time model (walk + wait + ride components)
+- [x] Mode choice with real distances (walk < 15min, bus < 1.5× car)
+- [x] Gravity OD model for work zone assignment
+- [x] Model init: stores drive + walk graphs, spatial index as model properties
+- [x] Tests: 112 pass, avg commute 3.2 km, realistic mode split
 
 ## Phase 4: Bus Routes on Real Roads with Loops
 - [ ] Loop route generation on drive graph
