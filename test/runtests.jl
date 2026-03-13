@@ -447,4 +447,61 @@ using UrbanGrowth
             @test true  # pass placeholder
         end
     end
+
+    @testset "Visualization: Dashboard Setup" begin
+        # Load visualization modules (same include chain as scripts/run_simulation.jl)
+        # This catches compilation errors and layout issues that module tests miss.
+        using GLMakie
+        using Agents
+
+        vis_dir = joinpath(pkgdir(UrbanGrowth), "src", "visualization")
+        include(joinpath(vis_dir, "map_view.jl"))
+        include(joinpath(vis_dir, "land_overlay.jl"))
+        include(joinpath(vis_dir, "bus_routes.jl"))
+        include(joinpath(vis_dir, "metrics_panel.jl"))
+        include(joinpath(vis_dir, "dashboard.jl"))
+
+        model = initialize_model(; seed=42)
+
+        # RGBA color blending (pure function, no window needed)
+        colors = compute_land_colors(model.zone_grid)
+        @test size(colors) == (model.zone_grid.cols, model.zone_grid.rows)
+        @test eltype(colors) == RGBAf
+
+        # Number formatting
+        @test _format_number(12345) == "12,345"
+        @test _format_number(42) == "42"
+        @test _format_number(1000000) == "1,000,000"
+
+        # Full dashboard layout setup (no display call = no window)
+        fig, ax = create_map_figure(model)
+        @test fig isa Figure
+
+        land_colors_obs = setup_land_overlay!(ax, model)
+        @test land_colors_obs[] isa Matrix{RGBAf}
+
+        res_lats, res_lons, biz_lats, biz_lons = setup_agent_observables(model)
+        @test length(res_lats[]) > 0
+
+        draw_bus_routes!(ax, model)
+
+        # Sidebar (creates content in column 2)
+        metrics_obs = setup_metrics_panel!(fig, model)
+        @test haskey(metrics_obs, :pop_label)
+        @test haskey(metrics_obs, :step_label)
+
+        # Controls (creates content in row 2)
+        controls = fig[2, 1:2] = GridLayout()
+        Button(controls[1, 1], label = "Test", width = 80)
+
+        # Layout sizing — this was the bug: colsize! on column 2 before
+        # content existed there. Now content is in both columns, so this must work.
+        colsize!(fig.layout, 1, Relative(0.85))
+        colsize!(fig.layout, 2, Relative(0.15))
+        rowsize!(fig.layout, 2, Fixed(45))
+
+        # Update functions should not crash
+        update_land_overlay!(land_colors_obs, model.zone_grid)
+        update_metrics_panel!(metrics_obs, model)
+    end
 end
