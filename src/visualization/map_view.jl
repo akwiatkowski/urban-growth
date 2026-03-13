@@ -43,14 +43,18 @@ function create_map_figure(model)
     xlims!(ax, min_lon, max_lon)
     ylims!(ax, min_lat, max_lat)
 
-    # Draw OSM basemap
-    osm_path = joinpath(@__DIR__, "..", "..", "data", "$(model.config.location_key).json")
-    osm_graph = graph_from_file(osm_path;
-        graph_type = :light,
-        weight_type = :distance,
-        precompute_dijkstra_states = false
-    )
-    osmplot!(ax, osm_graph)
+    # Draw classified road network (or OSM basemap fallback)
+    if !isempty(model.road_segments)
+        draw_roads!(ax, model.road_segments)
+    else
+        osm_path = joinpath(@__DIR__, "..", "..", "data", "$(model.config.location_key).json")
+        osm_graph = graph_from_file(osm_path;
+            graph_type = :light,
+            weight_type = :distance,
+            precompute_dijkstra_states = false
+        )
+        osmplot!(ax, osm_graph)
+    end
 
     return fig, ax
 end

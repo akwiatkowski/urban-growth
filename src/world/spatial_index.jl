@@ -29,20 +29,28 @@ struct SpatialIndex
     drive_node_tree::KDTree
     drive_node_ids::Vector{Int}      # OSM node IDs in same order as tree points
 
+    # Walk graph node KDTree (includes footpaths, pedestrian streets)
+    walk_node_tree::KDTree
+    walk_node_ids::Vector{Int}       # OSM node IDs in same order as tree points
+
     # Projection parameters
     m_per_deg_lat::Float64
     m_per_deg_lon::Float64
 end
 
 """
-    build_spatial_index(grid::ZoneGrid, osm_graph_drive) -> SpatialIndex
+    build_spatial_index(grid::ZoneGrid, osm_graph_drive; osm_graph_walk=nothing) -> SpatialIndex
 
-Build KDTrees for grid cells and drive graph nodes.
+Build KDTrees for grid cells, drive graph nodes, and walk graph nodes.
 
 Grid cells are indexed in linear order (row-major, matching Julia's
 `LinearIndices` for the parcels matrix).
+
+The walk graph KDTree enables `nearest_walk_node` lookups for walking shed
+computation. If `osm_graph_walk` is not provided, the drive graph nodes
+are used as a fallback (walking sheds will be less accurate but functional).
 """
-function build_spatial_index(grid::ZoneGrid, osm_graph_drive)
+function build_spatial_index(grid::ZoneGrid, osm_graph_drive; osm_graph_walk=nothing)
     mid_lat = (grid.min_lat + grid.max_lat) / 2.0
     m_per_deg_lat = 111_320.0
     m_per_deg_lon = 111_320.0 * cosd(mid_lat)
@@ -84,9 +92,22 @@ function build_spatial_index(grid::ZoneGrid, osm_graph_drive)
     end
     drive_node_tree = KDTree(drive_coords)
 
-    @info "Spatial index built" cells=n_cells drive_nodes=n_nodes
+    # ── Walk node KDTree ────────────────────────────────────────────────
+    walk_source = osm_graph_walk !== nothing ? osm_graph_walk : osm_graph_drive
+    walk_node_ids = collect(keys(walk_source.nodes))
+    n_walk = length(walk_node_ids)
+    walk_coords = Matrix{Float64}(undef, 2, n_walk)
+    for (i, nid) in enumerate(walk_node_ids)
+        node = walk_source.nodes[nid]
+        walk_coords[1, i] = node.location.lat * m_per_deg_lat
+        walk_coords[2, i] = node.location.lon * m_per_deg_lon
+    end
+    walk_node_tree = KDTree(walk_coords)
+
+    @info "Spatial index built" cells=n_cells drive_nodes=n_nodes walk_nodes=n_walk
 
     return SpatialIndex(cell_tree, cell_coords2, drive_node_tree, drive_node_ids,
+                        walk_node_tree, walk_node_ids,
                         m_per_deg_lat, m_per_deg_lon)
 end
 
@@ -121,4 +142,17 @@ function nearest_drive_node(idx::SpatialIndex, lat::Float64, lon::Float64)
     query = [lat * idx.m_per_deg_lat, lon * idx.m_per_deg_lon]
     idxs, _ = knn(idx.drive_node_tree, query, 1)
     return idx.drive_node_ids[idxs[1]]
+end
+
+"""
+    nearest_walk_node(idx::SpatialIndex, lat, lon) -> Union{Int, Nothing}
+
+Find the nearest walk graph OSM node ID to (lat, lon).
+Returns nothing if the walk node tree is empty.
+"""
+function nearest_walk_node(idx::SpatialIndex, lat::Float64, lon::Float64)
+    isempty(idx.walk_node_ids) && return nothing
+    query = [lat * idx.m_per_deg_lat, lon * idx.m_per_deg_lon]
+    idxs, _ = knn(idx.walk_node_tree, query, 1)
+    return idx.walk_node_ids[idxs[1]]
 end

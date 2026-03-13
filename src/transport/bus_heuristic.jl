@@ -106,14 +106,17 @@ function generate_candidate_routes(model)
             route_name,
             stops,
             path_nodes,
-            cfg.bus_f_min,
-            0.0,   # cost computed below
-            0.0,   # ridership computed by optimizer
-            false
+            cfg.bus_f_min,        # frequency (total trips/day, set by optimizer)
+            0.0,                  # cost computed below
+            0.0,                  # ridership computed by optimizer
+            false,
+            :loop,                # route_type
+            cfg.bus_f_min_peak,   # peak_frequency (set by optimizer)
+            cfg.bus_f_min_offpeak # offpeak_frequency (set by optimizer)
         )
         route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
 
-        # Estimate ridership: population within 500m of stops
+        # Estimate ridership: population within walking distance of stops
         route.ridership = Float64(_estimate_route_ridership(stops, grid))
 
         push!(candidates, route)
@@ -323,7 +326,59 @@ function name_stop(lat::Float64, lon::Float64, map_features::MapFeatures,
         end
     end
 
+    # Shorten long institution names (e.g. "Liceum Ogólnokształcące im. ...")
+    # by keeping just the type keyword + nearest place name
+    best_name = _shorten_stop_name(best_name, lat, lon, map_features)
+
     return best_name
+end
+
+"""
+    _shorten_stop_name(name, lat, lon, map_features) -> String
+
+Shorten verbose stop names to fit on maps.
+- "liceum" in name → "Liceum <nearest place>" (strip everything else)
+- Hard limit: 40 characters (truncate with "…")
+- Soft target: ~30 characters
+"""
+function _shorten_stop_name(name::String, lat::Float64, lon::Float64,
+                            map_features::MapFeatures)
+    lname = lowercase(name)
+
+    # Keywords that should be simplified to "Keyword <place>"
+    short_keywords = [
+        ("liceum", "Liceum"),
+        ("gimnazjum", "Gimnazjum"),
+        ("technikum", "Technikum"),
+    ]
+    for (kw, label) in short_keywords
+        if occursin(kw, lname)
+            place = _nearest_place_name(lat, lon, map_features)
+            return isempty(place) ? label : "$label $place"
+        end
+    end
+
+    # Hard limit: truncate at 40 characters
+    if length(name) > 40
+        return name[1:prevind(name, 40)] * "…"
+    end
+
+    return name
+end
+
+"""Find the nearest place label (town/village/suburb) name."""
+function _nearest_place_name(lat::Float64, lon::Float64, map_features::MapFeatures)
+    best = ""
+    best_d = Inf
+    for pl in map_features.places
+        isempty(pl.name) && continue
+        d = haversine_km(lat, lon, pl.lat, pl.lon)
+        if d < best_d
+            best_d = d
+            best = pl.name
+        end
+    end
+    return best
 end
 
 """
@@ -356,29 +411,249 @@ function _build_route_name(stops::Vector{BusStop})
 end
 
 """
-    _estimate_route_ridership(stops, grid) -> Int
+    generate_feeder_routes(model) -> Vector{BusRoute}
 
-Estimate ridership as total population within 500m of any stop.
+Generate feeder bus routes connecting train stations to nearby population clusters.
+Feeder routes are short, branching paths (not loops) designed to bring passengers
+to/from rail stations.
+
+Algorithm:
+1. For each train station: find nearest drive graph node
+2. Identify top 3-4 high-population nodes within 3km of the station
+3. Build path: station → cluster₁ → cluster₂ (tree, not loop)
+4. Place stops every 500m along the path
+5. route_type = :feeder
 """
-function _estimate_route_ridership(stops::Vector{BusStop}, grid::ZoneGrid)
+function generate_feeder_routes(model)
+    cfg = model.config
+    grid = model.zone_grid
+    osm_graph = model.osm_graph_drive
+    features = model.map_features
+    spatial_idx = model.spatial_index
+
+    feeders = BusRoute[]
+
+    # Find train stations
+    stations = [pf for pf in features.points if pf.feature_type == :train_station]
+    isempty(stations) && return feeders
+
+    for station in stations
+        # Find nearest drive node to station
+        station_node = nearest_drive_node(spatial_idx, station.lat, station.lon)
+        station_node == 0 && continue
+
+        # Find high-population cells within 3km of station
+        cells_nearby = cells_within_radius(spatial_idx, station.lat, station.lon, 3000.0)
+        isempty(cells_nearby) && continue
+
+        # Score cells by population and pick top 3-4 as cluster anchors
+        lin = LinearIndices(grid.parcels)
+        scored = Tuple{Int, Int}[]  # (population, linear_idx)
+        for li in cells_nearby
+            # Convert linear index back to (r, c)
+            r = ((li - 1) % grid.rows) + 1
+            c = ((li - 1) ÷ grid.rows) + 1
+            pop = grid.parcels[r, c].population
+            pop > 0 && push!(scored, (pop, li))
+        end
+        sort!(scored, by = x -> -x[1])
+        isempty(scored) && continue
+
+        # Pick top 3-4 clusters, ensuring they're reasonably spread out
+        n_clusters = min(4, length(scored))
+        anchor_nodes = Int[station_node]
+        for i in 1:min(length(scored), 10)
+            length(anchor_nodes) > n_clusters && break
+            li = scored[i][2]
+            r = ((li - 1) % grid.rows) + 1
+            c = ((li - 1) ÷ grid.rows) + 1
+            nid = grid.parcels[r, c].nearest_node
+            nid > 0 && !(nid in anchor_nodes) && push!(anchor_nodes, nid)
+        end
+        length(anchor_nodes) < 2 && continue
+
+        # Build path: station → cluster1 → cluster2 → ... (linear, not loop)
+        path_nodes = Int[]
+        for i in 1:(length(anchor_nodes) - 1)
+            segment = shortest_path_nodes(osm_graph, anchor_nodes[i], anchor_nodes[i + 1])
+            if !isempty(segment)
+                if !isempty(path_nodes) && !isempty(segment) && path_nodes[end] == segment[1]
+                    append!(path_nodes, segment[2:end])
+                else
+                    append!(path_nodes, segment)
+                end
+            end
+        end
+        isempty(path_nodes) && continue
+
+        # Place stops along path
+        stops = place_stops_on_path(path_nodes, osm_graph, grid, model, cfg)
+        length(stops) < 2 && continue
+
+        # Enrich stop names
+        stops = [BusStop(s.node_id, s.lat, s.lon,
+                         name_stop(s.lat, s.lon, features, s.name))
+                 for s in stops]
+
+        # Build name: "Station → Cluster"
+        sname = isempty(station.name) ? "Stacja" : station.name
+        route_name = "F: $sname → $(stops[end].name)"
+
+        route = BusRoute(
+            1000 + length(feeders) + 1,  # ID range: 1000+ for feeders
+            route_name,
+            stops, path_nodes,
+            cfg.bus_f_min,
+            0.0, 0.0, false,
+            :feeder,
+            cfg.bus_f_min_peak,
+            cfg.bus_f_min_offpeak
+        )
+        route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
+        route.ridership = Float64(_estimate_route_ridership(stops, grid))
+
+        push!(feeders, route)
+    end
+
+    @info "Generated feeder routes" count=length(feeders)
+    return feeders
+end
+
+"""
+    generate_radial_routes(model) -> Vector{BusRoute}
+
+Generate radial bus routes from the town center to peripheral high-demand areas.
+These are linear routes (not loops) connecting the center to outlying settlements.
+
+Algorithm:
+1. Find the center node (nearest to cfg.center_lat/lon)
+2. Identify 4-6 peripheral high-demand nodes (> 2km from center)
+3. For each: shortest path center → peripheral, stops every 500m
+4. route_type = :radial
+"""
+function generate_radial_routes(model)
+    cfg = model.config
+    grid = model.zone_grid
+    osm_graph = model.osm_graph_drive
+    features = model.map_features
+    spatial_idx = model.spatial_index
+
+    radials = BusRoute[]
+
+    # Find center node
+    center_node = nearest_drive_node(spatial_idx, cfg.center_lat, cfg.center_lon)
+    center_node == 0 && return radials
+
+    # Find peripheral high-demand cells (> 2km from center)
+    all_cells = cells_within_radius(spatial_idx, cfg.center_lat, cfg.center_lon, 5000.0)
+    peripheral = Tuple{Int, Int, Int}[]  # (population, row, col)
+
+    for li in all_cells
+        r = ((li - 1) % grid.rows) + 1
+        c = ((li - 1) ÷ grid.rows) + 1
+        p = grid.parcels[r, c]
+        d_km = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
+        if d_km > 2.0 && p.population > 0
+            push!(peripheral, (p.population, r, c))
+        end
+    end
+    sort!(peripheral, by = x -> -x[1])
+    isempty(peripheral) && return radials
+
+    # Pick top 4-6 peripheral targets, spread across different directions
+    targets = Tuple{Int, Int}[]  # (row, col)
+    target_angles = Float64[]
+    for (pop, r, c) in peripheral
+        length(targets) >= 6 && break
+        p = grid.parcels[r, c]
+        angle = atan(p.center_lon - cfg.center_lon, p.center_lat - cfg.center_lat)
+        # Ensure angular separation > 30° from existing targets
+        too_close = any(abs(angle - a) < π/6 for a in target_angles)
+        if !too_close
+            push!(targets, (r, c))
+            push!(target_angles, angle)
+        end
+    end
+    isempty(targets) && return radials
+
+    for (r, c) in targets
+        target_node = grid.parcels[r, c].nearest_node
+        target_node == 0 && continue
+
+        # Build path: center → peripheral
+        path_nodes = shortest_path_nodes(osm_graph, center_node, target_node)
+        isempty(path_nodes) && continue
+
+        # Place stops
+        stops = place_stops_on_path(path_nodes, osm_graph, grid, model, cfg)
+        length(stops) < 2 && continue
+
+        # Enrich stop names
+        stops = [BusStop(s.node_id, s.lat, s.lon,
+                         name_stop(s.lat, s.lon, features, s.name))
+                 for s in stops]
+
+        route_name = "R: $(stops[1].name) → $(stops[end].name)"
+
+        route = BusRoute(
+            2000 + length(radials) + 1,  # ID range: 2000+ for radials
+            route_name,
+            stops, path_nodes,
+            cfg.bus_f_min,
+            0.0, 0.0, false,
+            :radial,
+            cfg.bus_f_min_peak,
+            cfg.bus_f_min_offpeak
+        )
+        route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
+        route.ridership = Float64(_estimate_route_ridership(stops, grid))
+
+        push!(radials, route)
+    end
+
+    @info "Generated radial routes" count=length(radials)
+    return radials
+end
+
+"""
+    _estimate_route_ridership(stops, grid; walking_sheds=nothing) -> Int
+
+Estimate ridership as total population within walking distance of any stop.
+
+If `walking_sheds` is provided, uses network-based walking shed cells for
+accurate reachability. Falls back to Euclidean 500m circles for candidate
+generation (before sheds are computed).
+"""
+function _estimate_route_ridership(stops::Vector{BusStop}, grid::ZoneGrid;
+                                   walking_sheds::Union{WalkingShedMap, Nothing}=nothing)
     covered_pop = 0
     covered = Set{Tuple{Int,Int}}()
 
     for stop in stops
-        gc = latlon_to_grid(grid, stop.lat, stop.lon)
-        gc === nothing && continue
-        r0, c0 = gc
-        radius_cells = round(Int, 500.0 / grid.cell_size_m)
+        if walking_sheds !== nothing && haskey(walking_sheds, stop.node_id)
+            # Network-based: use pre-computed walking shed cells
+            for (r, c) in walking_sheds[stop.node_id]
+                (r, c) in covered && continue
+                covered_pop += grid.parcels[r, c].population
+                push!(covered, (r, c))
+            end
+        else
+            # Euclidean fallback: 500m circle (used during candidate generation)
+            gc = latlon_to_grid(grid, stop.lat, stop.lon)
+            gc === nothing && continue
+            r0, c0 = gc
+            radius_cells = round(Int, 500.0 / grid.cell_size_m)
 
-        for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
-            nr, nc = r0 + dr, c0 + dc
-            if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-                (nr, nc) in covered && continue
-                p = grid.parcels[nr, nc]
-                d_m = haversine_km(stop.lat, stop.lon, p.center_lat, p.center_lon) * 1000.0
-                if d_m <= 500.0
-                    covered_pop += p.population
-                    push!(covered, (nr, nc))
+            for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+                nr, nc = r0 + dr, c0 + dc
+                if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+                    (nr, nc) in covered && continue
+                    p = grid.parcels[nr, nc]
+                    d_m = haversine_km(stop.lat, stop.lon, p.center_lat, p.center_lon) * 1000.0
+                    if d_m <= 500.0
+                        covered_pop += p.population
+                        push!(covered, (nr, nc))
+                    end
                 end
             end
         end

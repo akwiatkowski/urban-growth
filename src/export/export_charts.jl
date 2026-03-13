@@ -49,7 +49,10 @@ function export_charts(model, output_dir)
     # Energy composition: stacked area
     _export_energy_chart(charts_dir, history, years)
 
-    @info "Charts exported" dir=charts_dir count=8
+    # Transit access histogram: population by distance to nearest stop
+    _export_transit_access_histogram(charts_dir, model)
+
+    @info "Charts exported" dir=charts_dir count=9
 end
 
 """
@@ -102,7 +105,7 @@ function _export_mode_split_chart(dir, history, years)
     car_top = walk .+ cycle .+ bus .+ train .+ car
 
     band!(ax, years, zeros(n), walk_top; color = (:green3, 0.6), label = "Walk")
-    band!(ax, years, walk_top, cycle_top; color = (:limegreen, 0.6), label = "Cycle")
+    band!(ax, years, walk_top, cycle_top; color = (:hotpink, 0.6), label = "Cycle")
     band!(ax, years, cycle_top, bus_top; color = (:dodgerblue, 0.6), label = "Bus")
     band!(ax, years, bus_top, train_top; color = (:purple, 0.6), label = "Train")
     band!(ax, years, train_top, car_top; color = (:orangered, 0.6), label = "Car")
@@ -176,4 +179,120 @@ function _export_energy_chart(dir, history, years)
     axislegend(ax, position = :lt)
 
     _save_dual(joinpath(dir, "energy_trend"), fig)
+end
+
+"""
+    _export_transit_access_histogram(dir, model)
+
+Histogram of population by walking distance to nearest public transport stop.
+Categories: bus stops and train stations, with distance bins.
+People beyond 2km from any stop are "not covered".
+
+Uses haversine distance from each populated cell center to the nearest stop.
+"""
+function _export_transit_access_histogram(dir, model)
+    grid = model.zone_grid
+    transit = model.transit
+    features = model.map_features
+
+    # Collect all bus stop positions from active routes
+    bus_coords = Tuple{Float64, Float64}[]
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            push!(bus_coords, (s.lat, s.lon))
+        end
+    end
+
+    # Collect all train station positions
+    train_coords = Tuple{Float64, Float64}[]
+    for pf in features.points
+        pf.feature_type == :train_station || continue
+        push!(train_coords, (pf.lat, pf.lon))
+    end
+
+    # Distance bins (meters): 0-200, 200-500, 500-1000, 1000-2000, >2000 (not covered)
+    # Bin edges in meters
+    bin_edges = [0.0, 200.0, 500.0, 1000.0, 2000.0, Inf]
+    bin_labels = ["0–200m", "200–500m", "500–1000m", "1–2km", ">2km (no coverage)"]
+    n_bins = length(bin_labels)
+
+    # Count population in each bin for bus and train separately
+    bus_pop = zeros(Int, n_bins)
+    train_pop = zeros(Int, n_bins)
+    nearest_any_pop = zeros(Int, n_bins)  # nearest of bus or train
+
+    for r in 1:grid.rows, c in 1:grid.cols
+        pop = grid.parcels[r, c].population
+        pop == 0 && continue
+
+        lat = grid.parcels[r, c].center_lat
+        lon = grid.parcels[r, c].center_lon
+
+        # Distance to nearest bus stop (meters)
+        d_bus_m = Inf
+        for (blat, blon) in bus_coords
+            d = UrbanGrowth.haversine_km(lat, lon, blat, blon) * 1000.0
+            d < d_bus_m && (d_bus_m = d)
+        end
+
+        # Distance to nearest train station (meters)
+        d_train_m = Inf
+        for (tlat, tlon) in train_coords
+            d = UrbanGrowth.haversine_km(lat, lon, tlat, tlon) * 1000.0
+            d < d_train_m && (d_train_m = d)
+        end
+
+        # Nearest of either
+        d_any_m = min(d_bus_m, d_train_m)
+
+        # Assign to bins
+        for i in 1:n_bins
+            if bin_edges[i] <= d_bus_m < bin_edges[i + 1]
+                bus_pop[i] += pop
+                break
+            end
+        end
+        for i in 1:n_bins
+            if bin_edges[i] <= d_train_m < bin_edges[i + 1]
+                train_pop[i] += pop
+                break
+            end
+        end
+        for i in 1:n_bins
+            if bin_edges[i] <= d_any_m < bin_edges[i + 1]
+                nearest_any_pop[i] += pop
+                break
+            end
+        end
+    end
+
+    # Grouped bar chart: bus, train, and combined for each distance bin
+    fig = Figure(size = (900, 550), fontsize = 14)
+    ax = Axis(fig[1, 1],
+        title = "Population by Distance to Public Transport",
+        titlesize = 18,
+        xlabel = "Distance to Nearest Stop",
+        ylabel = "Population",
+        xticks = (1:n_bins, bin_labels),
+        xticklabelrotation = π/8,
+        xgridvisible = false,
+        ygridvisible = true,
+        ygridstyle = :dash,
+        ygridcolor = (:gray, 0.3),
+    )
+
+    # Bar positions: 3 bars per group
+    bar_width = 0.25
+    x_bus = collect(1:n_bins) .- bar_width
+    x_train = collect(1:n_bins)
+    x_any = collect(1:n_bins) .+ bar_width
+
+    barplot!(ax, x_bus, Float64.(bus_pop); color = :dodgerblue, width = bar_width, label = "Bus stops")
+    barplot!(ax, x_train, Float64.(train_pop); color = :purple, width = bar_width, label = "Train stations")
+    barplot!(ax, x_any, Float64.(nearest_any_pop); color = :green3, width = bar_width, label = "Any (nearest)")
+
+    axislegend(ax, position = :rt)
+
+    _save_dual(joinpath(dir, "transit_access_histogram"), fig)
 end

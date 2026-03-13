@@ -36,10 +36,16 @@ function export_all(model, osm_graph; base_dir::String="output")
 
     # Maps — new (Phase 11E)
     export_transit_comparison_map(model, output_dir)
-    export_commute_flow_map(model, output_dir)
+    # export_commute_flow_map — disabled: output not usable yet
     export_land_use_change_map(model, output_dir)
     export_energy_intensity_map(model, output_dir)
     export_satisfaction_map(model, output_dir)
+
+    # Walking shed map (network-based catchments)
+    export_walking_shed_map(model, output_dir)
+
+    # Schematic (metro-map style)
+    export_schematic_map(model, output_dir)
 
     # Charts
     export_charts(model, output_dir)

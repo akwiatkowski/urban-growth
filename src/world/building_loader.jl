@@ -233,6 +233,9 @@ Cells with no buildings:
 - Beyond 1.5 km → FARMLAND
 """
 function assign_land_use_from_buildings!(grid::ZoneGrid, stats::Matrix{CellBuildingStats}, cfg::SimConfig)
+    # Pass 1: assign land mix from building data (cells with buildings get real mix)
+    has_buildings = falses(grid.rows, grid.cols)
+
     for r in 1:grid.rows, c in 1:grid.cols
         cell = stats[r, c]
         parcel = grid.parcels[r, c]
@@ -255,14 +258,44 @@ function assign_land_use_from_buildings!(grid::ZoneGrid, stats::Matrix{CellBuild
                 fracs[i] = get(cell.area_by_type, lu, 0.0) / total_area
             end
             parcel.land_mix = NTuple{6, Float64}(Tuple(fracs))
-        else
-            # No buildings: distance-based fallback
-            d_km = haversine_km(parcel.center_lat, parcel.center_lon,
-                                cfg.center_lat, cfg.center_lon)
-            parcel.land_mix = d_km < 1.5 ? pure_mix(VACANT) : pure_mix(FARMLAND)
+            has_buildings[r, c] = true
         end
     end
+
+    # Pass 2: classify empty cells using neighborhood context.
+    # Empty cells near buildings are urban gaps (streets, gardens, parking) → VACANT.
+    # Empty cells far from any buildings are genuine farmland → FARMLAND.
+    #
+    # Scan a radius of URBAN_CONTEXT_RADIUS cells (~250m at 50m grid) around each
+    # empty cell. If any neighbor has buildings, this is an urban gap, not farmland.
+    # This eliminates the unrealistic green farmland ring inside built-up areas.
+    urban_radius = URBAN_CONTEXT_RADIUS
+
+    for r in 1:grid.rows, c in 1:grid.cols
+        has_buildings[r, c] && continue  # already assigned from building data
+
+        # Check if any cell within radius has buildings
+        near_urban = false
+        for dr in -urban_radius:urban_radius
+            near_urban && break
+            for dc in -urban_radius:urban_radius
+                nr, nc = r + dr, c + dc
+                if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols && has_buildings[nr, nc]
+                    near_urban = true
+                    break
+                end
+            end
+        end
+
+        grid.parcels[r, c].land_mix = near_urban ? pure_mix(VACANT) : pure_mix(FARMLAND)
+    end
 end
+
+# Radius in grid cells for detecting urban context around empty cells.
+# At 50m cell size, 5 cells ≈ 250m — typical urban block spacing.
+# Empty cells within this distance of any building are classified as
+# VACANT (urban gap) rather than FARMLAND.
+const URBAN_CONTEXT_RADIUS = 5
 
 # ── Population and employment estimation ─────────────────────────────────────
 

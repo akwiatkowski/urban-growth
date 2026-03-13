@@ -75,8 +75,8 @@ function build_gpu_state(grid::ZoneGrid, cfg::SimConfig)
 
     for r in 1:R, c in 1:C
         p = grid.parcels[r, c]
-        d_center[r, c] = Float32(haversine_km(
-            p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon))
+        # Use pre-computed distance (Phase 12C, set by precompute_static_fields!)
+        d_center[r, c] = Float32(p.distance_to_center_km)
         has_road[r, c] = p.nearest_node > 0 ? 1.0f0 : 0.5f0
     end
 
@@ -201,7 +201,8 @@ function gpu_update_land_values!(gpu::GPUGridState, cfg::SimConfig)
 
     # Step 2: Element-wise land value formula using GPU broadcasts
     # All operations happen on MtlArrays — the GPU handles the parallelism.
-    max_pop = max(1.0f0, Float32(maximum(Array(gpu.population))))
+    # Normalize by max neighborhood pop sum (matches CPU nearby_population)
+    max_pop = max(1.0f0, Float32(maximum(Array(gpu.pop_sums))))
     v_base = Float32(cfg.v_base)
     k_center = Float32(cfg.k_center)
     alpha_t = Float32(cfg.alpha_transit)
@@ -245,7 +246,8 @@ Logic:
 function gpu_update_dev_pressure!(gpu::GPUGridState, cfg::SimConfig)
     R, C = Int(gpu.rows), Int(gpu.cols)
 
-    max_pop = max(1.0f0, Float32(maximum(Array(gpu.population))))
+    # Normalize by max neighborhood pop sum (matches CPU nearby_population)
+    max_pop = max(1.0f0, Float32(maximum(Array(gpu.pop_sums))))
     w_pop = Float32(cfg.w_pop)
     w_road = Float32(cfg.w_road)
     w_val = Float32(cfg.w_value)

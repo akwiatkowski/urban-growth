@@ -4,7 +4,7 @@ Optionally converts to PDF via pandoc+typst if available.
 """
 
 using Dates
-using UrbanGrowth: route_distance_km, all_unique_stops, compute_stop_metrics,
+using UrbanGrowth: route_distance_km, daily_trips, all_unique_stops, compute_stop_metrics,
                    fraction, RESIDENTIAL, SHOP, WORK, PARK, FARMLAND
 
 """
@@ -78,14 +78,18 @@ function export_report(model, output_dir)
     # Route Performance Table
     println(io, "### Route Performance")
     println(io)
-    println(io, "| Route | Name | Distance (km) | Frequency | Ridership | Cost/Trip (PLN) | ROI (riders/PLN) |")
-    println(io, "|-------|------|---------------|-----------|-----------|-----------------|------------------|")
+    println(io, "| Route | Name | Type | Distance (km) | Peak (trips/hr) | Off-Peak | Daily Trips | Ridership | Cost/Trip (PLN) | ROI |")
+    println(io, "|-------|------|------|---------------|-----------------|----------|-------------|-----------|-----------------|-----|")
     for route in transit.routes
         route.active || continue
         dist = round(route_distance_km(route, osm_graph), digits=1)
         roi = route.cost_per_trip > 0 ? round(route.ridership / route.cost_per_trip, digits=1) : 0.0
         rname = isempty(route.name) ? "—" : route.name
-        println(io, "| $(route.id) | $rname | $dist | $(round(route.frequency, digits=1)) | $(round(Int, route.ridership)) | $(round(route.cost_per_trip, digits=1)) | $roi |")
+        rtype = String(route.route_type)
+        dt = round(daily_trips(route, cfg), digits=1)
+        fp = round(route.peak_frequency, digits=1)
+        fo = round(route.offpeak_frequency, digits=1)
+        println(io, "| $(route.id) | $rname | $rtype | $dist | $fp | $fo | $dt | $(round(Int, route.ridership)) | $(round(route.cost_per_trip, digits=1)) | $roi |")
     end
     println(io)
 
@@ -94,11 +98,11 @@ function export_report(model, output_dir)
     println(io)
     stops = all_unique_stops(transit)
     if !isempty(stops)
-        println(io, "| Stop | Pop (500m) | Routes | Freq/Day | Ridership | Satisfaction | Land Value |")
-        println(io, "|------|-----------|--------|----------|-----------|-------------|------------|")
+        println(io, "| Stop | Pop (shed) | Routes | Freq/Day | Boardings | Alightings | Satisfaction | Land Value |")
+        println(io, "|------|-----------|--------|----------|-----------|------------|-------------|------------|")
         for s in stops
             m = compute_stop_metrics(model, s)
-            println(io, "| $(m.name) | $(m.pop_500m) | $(length(m.routes_served)) | $(round(m.combined_freq, digits=1)) | $(round(Int, m.ridership_share)) | $(round(m.satisfaction_avg, digits=2)) | $(round(m.land_value_avg, digits=1)) |")
+            println(io, "| $(m.name) | $(m.pop_500m) | $(length(m.routes_served)) | $(round(m.combined_freq, digits=1)) | $(round(Int, m.boardings)) | $(round(Int, m.alightings)) | $(round(m.satisfaction_avg, digits=2)) | $(round(m.land_value_avg, digits=1)) |")
         end
         println(io)
     end
@@ -111,6 +115,11 @@ function export_report(model, output_dir)
     println(io)
     println(io, "- Cells with transit access: $covered / $total_cells ($(round(covered / total_cells * 100, digits=1))%)")
     println(io, "- System coverage fraction: $(round(transit.coverage_fraction * 100, digits=1))%")
+    println(io)
+    # Transit Access Distribution — population by distance to nearest stop
+    _write_transit_access_table(io, model)
+
+    println(io, "![Transit Access](charts/transit_access_histogram.svg)")
     println(io)
     println(io, "![Ridership Trend](charts/ridership_trend.svg)")
     println(io)
@@ -185,8 +194,6 @@ function export_report(model, output_dir)
     println(io, "![Commute Trend](charts/commute_trend.svg)")
     println(io)
     println(io, "![Transit Competitiveness](transit_comparison_map.png)")
-    println(io)
-    println(io, "![Commute Flows](commute_flow_map.png)")
     println(io)
 
     # Energy Analysis
@@ -271,4 +278,89 @@ function export_report(model, output_dir)
     end
 
     return report_path
+end
+
+"""
+    _write_transit_access_table(io, model)
+
+Write a markdown table showing population distribution by distance to the nearest
+public transport stop (bus or train station). The last row shows people beyond 2km
+from any stop ("not covered by public transport").
+"""
+function _write_transit_access_table(io, model)
+    grid = model.zone_grid
+    transit = model.transit
+    features = model.map_features
+
+    # Collect bus stop and train station positions
+    bus_coords = Tuple{Float64, Float64}[]
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            push!(bus_coords, (s.lat, s.lon))
+        end
+    end
+    train_coords = Tuple{Float64, Float64}[]
+    for pf in features.points
+        pf.feature_type == :train_station || continue
+        push!(train_coords, (pf.lat, pf.lon))
+    end
+
+    # Distance bins (meters)
+    bin_edges = [0.0, 200.0, 500.0, 1000.0, 2000.0, Inf]
+    bin_labels = ["0–200m", "200–500m", "500–1km", "1–2km", ">2km (not covered)"]
+
+    bus_pop = zeros(Int, 5)
+    train_pop = zeros(Int, 5)
+    any_pop = zeros(Int, 5)
+    total_pop = 0
+
+    for r in 1:grid.rows, c in 1:grid.cols
+        pop = grid.parcels[r, c].population
+        pop == 0 && continue
+        total_pop += pop
+
+        lat = grid.parcels[r, c].center_lat
+        lon = grid.parcels[r, c].center_lon
+
+        d_bus = Inf
+        for (blat, blon) in bus_coords
+            d = UrbanGrowth.haversine_km(lat, lon, blat, blon) * 1000.0
+            d < d_bus && (d_bus = d)
+        end
+        d_train = Inf
+        for (tlat, tlon) in train_coords
+            d = UrbanGrowth.haversine_km(lat, lon, tlat, tlon) * 1000.0
+            d < d_train && (d_train = d)
+        end
+        d_any = min(d_bus, d_train)
+
+        for i in 1:5
+            bin_edges[i] <= d_bus < bin_edges[i + 1] && (bus_pop[i] += pop; break)
+        end
+        for i in 1:5
+            bin_edges[i] <= d_train < bin_edges[i + 1] && (train_pop[i] += pop; break)
+        end
+        for i in 1:5
+            bin_edges[i] <= d_any < bin_edges[i + 1] && (any_pop[i] += pop; break)
+        end
+    end
+
+    println(io, "### Transit Access Distribution")
+    println(io)
+    println(io, "Population by walking distance to nearest public transport stop:")
+    println(io)
+    println(io, "| Distance | Bus | Train | Any (nearest) | % of Total |")
+    println(io, "|----------|-----|-------|---------------|------------|")
+    for i in 1:5
+        pct = total_pop > 0 ? round(any_pop[i] / total_pop * 100, digits=1) : 0.0
+        println(io, "| $(bin_labels[i]) | $(bus_pop[i]) | $(train_pop[i]) | $(any_pop[i]) | $(pct)% |")
+    end
+    # Summary: covered vs uncovered
+    covered = sum(any_pop[1:4])
+    uncovered = any_pop[5]
+    cov_pct = total_pop > 0 ? round(covered / total_pop * 100, digits=1) : 0.0
+    println(io, "| **Total covered (<2km)** | — | — | **$covered** | **$(cov_pct)%** |")
+    println(io, "| **Not covered (>2km)** | — | — | **$uncovered** | **$(total_pop > 0 ? round(uncovered / total_pop * 100, digits=1) : 0.0)%** |")
+    println(io)
 end

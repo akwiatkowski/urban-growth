@@ -16,8 +16,8 @@ Recompute land values for all parcels using the distance-decay + transit + agglo
 Land use multiplier is computed as a weighted blend of per-type multipliers based on LandMix fractions.
 """
 function update_land_values!(grid::ZoneGrid, cfg::SimConfig)
-    # Find max population for normalization
-    max_pop = max(1, maximum(p.population for p in grid.parcels))
+    # Find max neighborhood population for normalization
+    max_pop = max(1, maximum(p.nearby_population for p in grid.parcels))
 
     # Per-type land value multipliers:
     # SHOP land worth more per m² (retail/office premium)
@@ -27,26 +27,14 @@ function update_land_values!(grid::ZoneGrid, cfg::SimConfig)
     type_multipliers = (1.0, 1.0, 1.5, 0.8, 0.3, 1.0)
     # Indices:        FARM  RES   SHOP  WORK  PARK  VACANT
 
-    # Neighborhood radius in cells (4 cells × 50m = 200m, same physical radius as before)
-    radius = 4
-
     for r in 1:grid.rows, c in 1:grid.cols
         parcel = grid.parcels[r, c]
 
-        # Distance to town center in km
-        d_center = haversine_km(parcel.center_lat, parcel.center_lon,
-                                cfg.center_lat, cfg.center_lon)
+        # Distance to town center in km (pre-computed in Phase 12C)
+        d_center = parcel.distance_to_center_km
 
-        # Normalized population density (this cell + neighbors within radius)
-        local_pop = parcel.population
-        for dr in -radius:radius, dc in -radius:radius
-            (dr == 0 && dc == 0) && continue
-            nr, nc = r + dr, c + dc
-            if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-                local_pop += grid.parcels[nr, nc].population
-            end
-        end
-        pop_normalized = local_pop / max_pop
+        # Normalized population from pre-computed neighborhood stats (Phase 12D)
+        pop_normalized = parcel.nearby_population / max_pop
 
         # Land value formula
         centrality = 1.0 + cfg.k_center / (1.0 + d_center)

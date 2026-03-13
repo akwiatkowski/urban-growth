@@ -12,16 +12,9 @@ Update business revenue based on local conditions:
 function update_business!(model, agent::Business)
     grid = model.zone_grid
     parcel = grid.parcels[agent.zone...]
-    r, c = agent.zone
 
-    # Count nearby population (customers within radius 6 cells × 50m = 300m)
-    nearby_pop = 0
-    for dr in -6:6, dc in -6:6
-        nr, nc = r + dr, c + dc
-        if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-            nearby_pop += grid.parcels[nr, nc].population
-        end
-    end
+    # Nearby population from pre-computed radius-6 neighborhood stats (Phase 12D)
+    nearby_pop = parcel.nearby_population_r6
 
     # Revenue model: base + population-driven demand
     base_revenue = if agent.sector == :retail

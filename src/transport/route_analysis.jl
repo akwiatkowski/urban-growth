@@ -150,51 +150,57 @@ function compute_stop_metrics(model, stop::BusStop)
     grid = model.zone_grid
     transit = model.transit
     cell_size_m = grid.cell_size_m
-
-    # Radius in grid cells: 500m / cell_size_m
-    radius_cells = ceil(Int, 500.0 / cell_size_m)
+    sheds = model.walking_sheds
 
     # Find the grid cell closest to this stop
     rc = latlon_to_grid(grid, stop.lat, stop.lon)
     if rc === nothing
-        # Stop is outside the grid — return zeros
         return (name=stop.name, lat=stop.lat, lon=stop.lon,
                 pop_500m=0, land_value_avg=0.0, satisfaction_avg=0.0,
                 routes_served=Tuple{Int, Float64}[], combined_freq=0.0,
-                ridership_share=0.0)
+                ridership_share=0.0,
+                boardings=stop.daily_boardings, alightings=stop.daily_alightings)
     end
     stop_r, stop_c = rc
 
-    # Scan cells within radius
+    # Collect cells to scan: walking shed (network-based) or Euclidean fallback
     total_pop = 0
     total_value = 0.0
     n_cells = 0
+    shed_cells = Set{Tuple{Int,Int}}()
 
-    # Collect satisfaction from agents in nearby cells
-    total_sat = 0.0
-    n_residents = 0
-
-    for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
-        r = stop_r + dr
-        c = stop_c + dc
-        (1 <= r <= grid.rows && 1 <= c <= grid.cols) || continue
-
-        # Check actual distance (Euclidean in cell units, then convert)
-        dist_m = sqrt(Float64(dr^2 + dc^2)) * cell_size_m
-        dist_m <= 500.0 || continue
-
-        p = grid.parcels[r, c]
-        total_pop += p.population
-        total_value += p.land_value
-        n_cells += 1
+    if !isempty(sheds) && haskey(sheds, stop.node_id)
+        # Network-based walking shed
+        shed_cells = sheds[stop.node_id]
+        for (r, c) in shed_cells
+            p = grid.parcels[r, c]
+            total_pop += p.population
+            total_value += p.land_value
+            n_cells += 1
+        end
+    else
+        # Euclidean 500m fallback
+        radius_cells = ceil(Int, 500.0 / cell_size_m)
+        for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+            r = stop_r + dr
+            c = stop_c + dc
+            (1 <= r <= grid.rows && 1 <= c <= grid.cols) || continue
+            dist_m = sqrt(Float64(dr^2 + dc^2)) * cell_size_m
+            dist_m <= 500.0 || continue
+            p = grid.parcels[r, c]
+            total_pop += p.population
+            total_value += p.land_value
+            n_cells += 1
+            push!(shed_cells, (r, c))
+        end
     end
 
-    # Satisfaction: average across all residents (from agents, not grid)
+    # Satisfaction: average across residents in the walking shed
+    total_sat = 0.0
+    n_residents = 0
     for agent in allagents(model)
         agent isa Resident || continue
-        hr, hc = agent.home_zone
-        dist_cells = sqrt(Float64((hr - stop_r)^2 + (hc - stop_c)^2))
-        if dist_cells * cell_size_m <= 500.0
+        if agent.home_zone in shed_cells
             total_sat += agent.satisfaction
             n_residents += 1
         end
@@ -206,12 +212,14 @@ function compute_stop_metrics(model, stop::BusStop)
     # Routes serving this stop
     routes_served = Tuple{Int, Float64}[]
     combined_freq = 0.0
+    cfg = model.config
     for route in transit.routes
         route.active || continue
         for s in route.stops
             if s.node_id == stop.node_id
-                push!(routes_served, (route.id, route.frequency))
-                combined_freq += route.frequency
+                dt = daily_trips(route, cfg)
+                push!(routes_served, (route.id, dt))
+                combined_freq += dt
                 break
             end
         end
@@ -222,7 +230,7 @@ function compute_stop_metrics(model, stop::BusStop)
     total_system_freq = 0.0
     for route in transit.routes
         route.active || continue
-        total_system_freq += route.frequency * length(route.stops)
+        total_system_freq += daily_trips(route, cfg) * length(route.stops)
     end
     ridership_share = total_system_freq > 0.0 ?
         transit.total_ridership * (combined_freq / total_system_freq) : 0.0
@@ -230,7 +238,8 @@ function compute_stop_metrics(model, stop::BusStop)
     return (name=stop.name, lat=stop.lat, lon=stop.lon,
             pop_500m=total_pop, land_value_avg=avg_value,
             satisfaction_avg=avg_sat, routes_served=routes_served,
-            combined_freq=combined_freq, ridership_share=ridership_share)
+            combined_freq=combined_freq, ridership_share=ridership_share,
+            boardings=stop.daily_boardings, alightings=stop.daily_alightings)
 end
 
 """

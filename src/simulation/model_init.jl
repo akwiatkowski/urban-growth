@@ -60,9 +60,14 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :spatial_index => nothing,      # set after grid creation
             :gpu_state => nothing,         # set if Metal GPU available
             :map_features => MapFeatures(),   # geographic features (water, forests, railways, etc.)
+            :walking_sheds => WalkingShedMap(),  # network-based stop catchments
+            :transit_graph => TransitGraph(),     # multi-route journey planning graph
+            :road_segments => RoadSegment[],      # classified road network for rendering
             :initial_land_mixes => nothing,  # snapshot at t=0 for land use change map
             :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
             :work_cells => Tuple{Int,Int}[],         # cached, rebuilt on transitions
+            :step_timings => Dict{Symbol, Float64}(),  # per-phase timing (ms)
+            :congestion => nothing,  # CongestionState, set after grid creation
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -86,6 +91,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                 :energy_walk => Float64[],
                 :energy_cycle => Float64[],
                 :energy_active => Float64[],
+                :congestion_inner => Float64[],   # V/C ratio ring 0 (0-1km)
+                :congestion_outer => Float64[],   # V/C ratio ring 3 (5+km)
             ),
         )
     )
@@ -93,6 +100,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     # Download comprehensive geographic features (water, forests, railways, etc.)
     features = download_map_features(cfg)
     model.map_features = features
+
+    # Parse classified road segments from raw OSM JSON for rendering
+    model.road_segments = parse_road_segments(osm_path)
 
     # Create zone grid (building data + POIs loaded inside)
     grid = create_zone_grid(cfg, osm_graph_drive)
@@ -105,8 +115,14 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     end
     model.initial_land_mixes = initial_mixes
 
-    # Build spatial index for proximity queries
-    spatial_idx = build_spatial_index(grid, osm_graph_drive)
+    # Pre-compute static spatial fields (distance to center, school proximity, train access)
+    precompute_static_fields!(grid, cfg, features)
+
+    # Initialize congestion model (ring-based capacity from road network)
+    model.congestion = init_congestion(grid, cfg)
+
+    # Build spatial index for proximity queries (including walk graph for walking sheds)
+    spatial_idx = build_spatial_index(grid, osm_graph_drive; osm_graph_walk=osm_graph_walk)
     model.spatial_index = spatial_idx
 
     # Initialize Metal GPU acceleration if available
@@ -156,6 +172,12 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     # Place business agents
     place_businesses!(model, cfg, rng)
 
+    # Initial bus route optimization — so routes exist from step 1
+    # (previously routes only appeared at step 4 when bus_reoptimize_interval triggered)
+    optimize_routes!(model)
+    compute_all_walking_sheds!(model)
+    model.transit_graph = build_transit_graph(model)
+
     # Compute initial commute distances for all residents (graph-based, cached)
     _init_commute_distances!(model)
 
@@ -202,8 +224,7 @@ function place_residents!(model, cfg::SimConfig, rng)
             if cfg.use_osm_buildings && p.population > 0
                 push!(weights, Float64(p.population))
             else
-                d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
-                push!(weights, 1.0 / (1.0 + d))
+                push!(weights, 1.0 / (1.0 + p.distance_to_center_km))
             end
         end
     end
@@ -333,8 +354,7 @@ function place_businesses!(model, cfg::SimConfig, rng)
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
         if has_use(p.land_mix, RESIDENTIAL)
-            d = haversine_km(p.center_lat, p.center_lon, cfg.center_lat, cfg.center_lon)
-            if d < 2.0
+            if p.distance_to_center_km < 2.0
                 push!(mixed_zones, (r, c))
             end
         end

@@ -80,16 +80,18 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
     lons, lats = _grid_ranges(grid)
     image!(ax, lons[1]..lons[end], lats[1]..lats[end], colors)
 
-    # OSM basemap (road network)
-    osmplot!(ax, osm_g)
+    # Classified road network (replaces osmplot! for classification-based styling)
+    if !isempty(model.road_segments)
+        draw_roads!(ax, model.road_segments)
+    else
+        osmplot!(ax, osm_g)  # fallback if road segments not parsed
+    end
 
     # Geographic features: midground (railways, waterways, stations, schools)
     draw_geo_features!(ax, model.map_features; layer=:midground)
 
     # Offset bus routes
     offset_coords = compute_offset_routes(transit.routes, osm_g)
-    route_labels = String[]
-    route_elements = Any[]
 
     for (i, route) in enumerate(transit.routes)
         route.active || continue
@@ -100,49 +102,35 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
             rlats = [c[2] for c in offset_coords[i]]
             lines!(ax, rlons, rlats; color = color, linewidth = 4, alpha = 0.85)
         end
-
-        label = isempty(route.name) ? "Route $(route.id)" : route.name
-        push!(route_labels, label)
-        push!(route_elements, LineElement(color = color, linewidth = 3))
     end
 
-    # All stops with names + ridership count
+    # All stops: small constant dots with name + daily passengers
     stops = all_unique_stops(transit)
     if !isempty(stops)
-        # Compute ridership per stop for sizing
-        stop_riders = Dict{Tuple{Float64,Float64}, Float64}()
-        for s in stops
-            metrics = compute_stop_metrics(model, s)
-            stop_riders[(s.lat, s.lon)] = metrics.ridership_share
-        end
-
         slons = [s.lon for s in stops]
         slats = [s.lat for s in stops]
-        # Size markers by ridership: min 10px, scales with sqrt(ridership)
-        sizes = [10.0 + sqrt(get(stop_riders, (s.lat, s.lon), 0.0)) * 3.0
-                 for s in stops]
         scatter!(ax, slons, slats;
-            color = :white, markersize = sizes, marker = :circle,
-            strokecolor = :black, strokewidth = 2
+            color = :white, markersize = 6, marker = :circle,
+            strokecolor = :black, strokewidth = 1.0
         )
-        # Labels: "Name (N riders)" for stops with ridership > 0
         for s in stops
-            riders = round(Int, get(stop_riders, (s.lat, s.lon), 0.0))
-            label = riders > 0 ? "$(s.name) ($riders)" : s.name
+            pax = round(Int, s.daily_boardings + s.daily_alightings)
+            label = pax > 0 ? "$(s.name) ($pax)" : s.name
             text!(ax, s.lon, s.lat; text = label,
-                fontsize = 8, color = :black,
-                offset = (5, 5), align = (:left, :bottom))
+                fontsize = 7, color = :black,
+                offset = (4, 3), align = (:left, :bottom))
         end
     end
 
     # Geographic features: foreground (place names, road labels)
     draw_geo_features!(ax, model.map_features; layer=:foreground)
 
-    # Legend
-    if !isempty(route_elements)
-        Legend(fig[1, 2], route_elements, route_labels,
-            "Bus Routes", framevisible = true, labelsize = 14)
-    end
+    # Legend (disabled — route list clutters the map; may revisit with a
+    # cleaner layout or separate legend panel in the future)
+    # if !isempty(route_elements)
+    #     Legend(fig[1, 2], route_elements, route_labels,
+    #         "Bus Routes", framevisible = true, labelsize = 14)
+    # end
 
     path_base = joinpath(output_dir, "transport_map")
     _save_dual(path_base, fig)
@@ -197,7 +185,7 @@ function export_population_map(model, output_dir)
     # Manual colorbar: show the population scale
     # Use invisible heatmap for Colorbar reference
     cb_mat = [0.0 clip_max]
-    cb_hm = image!(ax, [0.0..0.0], [0.0..0.0], cb_mat,
+    cb_hm = image!(ax, 0.0..0.0, 0.0..0.0, cb_mat,
         colormap = :YlOrRd, visible = false)
     Colorbar(fig[1, 2], cb_hm, label = "Residents per cell (smoothed)")
 
@@ -358,9 +346,9 @@ function export_transit_proximity_map(model, output_dir)
         "Distance", framevisible = true, labelsize = 14)
 
     path_base = joinpath(output_dir, "transit_proximity_map")
-    _save_png(path_base, fig)
-    @info "Exported" png="$(path_base).png"
-    return path_base * ".png"
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 # ── Functional accessibility map (PNG-only) ─────────────────────────────────
@@ -457,9 +445,9 @@ function export_functional_accessibility_map(model, output_dir)
         "Accessibility", framevisible = true, labelsize = 12)
 
     path_base = joinpath(output_dir, "functional_accessibility_map")
-    _save_png(path_base, fig)
-    @info "Exported" png="$(path_base).png"
-    return path_base * ".png"
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 # ── Stop catchment map (PNG-only) ───────────────────────────────────────────
@@ -555,6 +543,180 @@ function export_stop_catchment_map(model, output_dir)
         "Catchment Overlap", framevisible = true, labelsize = 14)
 
     path_base = joinpath(output_dir, "stop_catchment_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
+end
+
+# ── Walking shed map (PNG-only) ──────────────────────────────────────────────
+
+"""
+    _convex_hull(points::Vector{Tuple{Float64,Float64}}) -> Vector{Tuple{Float64,Float64}}
+
+Compute convex hull of 2D points using Graham scan algorithm. O(n log n).
+Returns points in counter-clockwise order.
+"""
+function _convex_hull(points::Vector{Tuple{Float64,Float64}})
+    length(points) <= 2 && return copy(points)
+
+    # Sort by x, then y
+    sorted = sort(points, by = p -> (p[1], p[2]))
+
+    # Build lower hull
+    lower = Tuple{Float64,Float64}[]
+    for p in sorted
+        while length(lower) >= 2
+            # Cross product: (lower[end] - lower[end-1]) × (p - lower[end-1])
+            o = lower[end-1]
+            a = lower[end]
+            cross = (a[1] - o[1]) * (p[2] - o[2]) - (a[2] - o[2]) * (p[1] - o[1])
+            cross <= 0 ? pop!(lower) : break
+        end
+        push!(lower, p)
+    end
+
+    # Build upper hull
+    upper = Tuple{Float64,Float64}[]
+    for p in reverse(sorted)
+        while length(upper) >= 2
+            o = upper[end-1]
+            a = upper[end]
+            cross = (a[1] - o[1]) * (p[2] - o[2]) - (a[2] - o[2]) * (p[1] - o[1])
+            cross <= 0 ? pop!(upper) : break
+        end
+        push!(upper, p)
+    end
+
+    # Remove last point of each half (it's repeated)
+    pop!(lower)
+    pop!(upper)
+
+    return vcat(lower, upper)
+end
+
+"""
+    export_walking_shed_map(model, output_dir)
+
+Network-based catchment visualization: convex hulls of walking shed cells,
+colored by overlap count. Overlays bus routes, stop names, and boarding counts.
+
+Replaces Euclidean circles with network-reachable areas that respect the
+actual pedestrian road network topology.
+"""
+function export_walking_shed_map(model, output_dir)
+    grid = model.zone_grid
+    sheds = model.walking_sheds
+    transit = model.transit
+
+    isempty(sheds) && return nothing
+
+    fig, ax = _data_map_figure(grid,
+        "Walking Shed Catchments — $(model.config.location_name)")
+
+    # Compute overlap: how many stop walking sheds cover each cell
+    overlap = zeros(Int, grid.rows, grid.cols)
+    for (key, cells) in sheds
+        for (r, c) in cells
+            overlap[r, c] += 1
+        end
+    end
+
+    # Render overlap as background heatmap
+    lons, lats = _grid_ranges(grid)
+    overlap_colors = Matrix{RGBAf}(undef, grid.cols, grid.rows)
+    max_overlap = max(1, maximum(overlap))
+    for r in 1:grid.rows, c in 1:grid.cols
+        n = overlap[r, c]
+        if n == 0
+            overlap_colors[c, r] = RGBAf(0.92, 0.92, 0.92, 1.0)
+        else
+            # Blue gradient: light → dark with overlap
+            t = clamp(n / min(max_overlap, 5), 0.0, 1.0)
+            overlap_colors[c, r] = RGBAf(0.6 - 0.5t, 0.7 - 0.4t, 0.95, 0.3 + 0.5t)
+        end
+    end
+    image!(ax, lons[1]..lons[end], lats[1]..lats[end], overlap_colors)
+
+    # Draw convex hull outlines for each walking shed
+    shed_colors = Dict{Symbol, RGBAf}(
+        :bus => RGBAf(0.2, 0.4, 0.9, 0.5),
+        :train => RGBAf(0.8, 0.2, 0.2, 0.5),
+    )
+
+    for (key, cells) in sheds
+        isempty(cells) && continue
+        is_train = key < 0
+        color = is_train ? shed_colors[:train] : shed_colors[:bus]
+
+        # Convert cells to lon/lat coordinates for hull
+        pts = Tuple{Float64,Float64}[]
+        for (r, c) in cells
+            p = grid.parcels[r, c]
+            push!(pts, (p.center_lon, p.center_lat))
+        end
+        length(pts) < 3 && continue
+
+        hull = _convex_hull(pts)
+        isempty(hull) && continue
+
+        # Close the polygon
+        hull_lons = [h[1] for h in hull]
+        hull_lats = [h[2] for h in hull]
+        push!(hull_lons, hull_lons[1])
+        push!(hull_lats, hull_lats[1])
+
+        lines!(ax, hull_lons, hull_lats;
+            color=color, linewidth=1.5, linestyle=is_train ? :dash : :solid)
+    end
+
+    # Bus route lines
+    osm_g = model.osm_graph_drive
+    offset_coords = compute_offset_routes(transit.routes, osm_g)
+    for (i, route) in enumerate(transit.routes)
+        route.active || continue
+        color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
+        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
+            rlons = [c[1] for c in offset_coords[i]]
+            rlats = [c[2] for c in offset_coords[i]]
+            lines!(ax, rlons, rlats; color=color, linewidth=2.5, alpha=0.7)
+        end
+    end
+
+    # Stops with boarding counts
+    stops = all_unique_stops(transit)
+    for s in stops
+        boardings = round(Int, s.daily_boardings)
+        msize = 6.0 + sqrt(max(0.0, s.daily_boardings)) * 2.0
+        scatter!(ax, [s.lon], [s.lat];
+            color=:white, markersize=msize, marker=:circle,
+            strokecolor=:black, strokewidth=1.5)
+        label = boardings > 0 ? "$(s.name) ($boardings)" : s.name
+        text!(ax, s.lon, s.lat; text=label,
+            fontsize=7, color=:black,
+            offset=(4, 3), align=(:left, :bottom))
+    end
+
+    # Base layer
+    if !isempty(model.road_segments)
+        draw_base_layer!(ax, model.map_features; style=:data,
+                         road_segments=model.road_segments)
+    else
+        draw_base_layer!(ax, model.map_features; style=:data)
+    end
+
+    # Legend
+    Legend(fig[1, 2],
+        [PolyElement(color=RGBAf(0.92, 0.92, 0.92, 1.0)),
+         PolyElement(color=RGBAf(0.55, 0.65, 0.95, 0.5)),
+         PolyElement(color=RGBAf(0.3, 0.45, 0.95, 0.65)),
+         PolyElement(color=RGBAf(0.1, 0.3, 0.95, 0.8)),
+         LineElement(color=RGBAf(0.2, 0.4, 0.9, 0.5), linewidth=2),
+         LineElement(color=RGBAf(0.8, 0.2, 0.2, 0.5), linewidth=2, linestyle=:dash)],
+        ["No coverage", "1 stop shed", "2 stop sheds", "3+ stop sheds",
+         "Bus walking shed", "Train walking shed"],
+        "Network Catchments", framevisible=true, labelsize=12)
+
+    path_base = joinpath(output_dir, "walking_shed_map")
     _save_png(path_base, fig)
     @info "Exported" png="$(path_base).png"
     return path_base * ".png"

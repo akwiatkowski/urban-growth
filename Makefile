@@ -1,4 +1,4 @@
-.PHONY: run compare deps test clean headless export
+.PHONY: run compare deps test clean headless export format format-check lint lint-quick sweep
 
 # Launch interactive dashboard with GLMakie (default: pobiedziska)
 run:
@@ -37,18 +37,53 @@ test:
 export:
 	mise exec -- julia --project=. scripts/run_export.jl
 
+# Budget sensitivity sweep (Pareto frontier)
+sweep:
+	mise exec -- julia --project=. scripts/run_budget_sweep.jl
+
+# ── Code quality ──────────────────────────────────────────────────────────────
+
+# Format all Julia source files in-place (src/, test/, scripts/)
+format:
+	mise exec -- julia --project=. -e '\
+		using JuliaFormatter; \
+		format("src/"); \
+		format("test/"); \
+		format("scripts/")'
+
+# Check formatting without modifying files (CI-friendly, exit 1 if unformatted)
+format-check:
+	mise exec -- julia --project=. -e '\
+		using JuliaFormatter; \
+		ok = format("src/", overwrite=false) && \
+		     format("test/", overwrite=false) && \
+		     format("scripts/", overwrite=false); \
+		ok || exit(1); \
+		println("✓ All files formatted")'
+
+# Static analysis with JET.jl (full: errors + type stability)
+lint:
+	mise exec -- julia --project=. scripts/run_jet.jl
+
+# Quick lint: type stability only (faster, skips error analysis)
+lint-quick:
+	mise exec -- julia --project=. scripts/run_jet.jl quick
+
 # Remove cached data and manifest
 clean:
 	rm -rf data/ Manifest.toml
 
 # ── Per-location targets ─────────────────────────────────────────────────────
-# Usage: make strzelno-run, make wagrowiec-export, make gorowo-ilawieckie-headless
+# Usage: make strzelno-run, make wagrowiec-export, make elk-long-export, make gorowo-ilawieckie-headless
 
 %-run:
 	LOCATION=$* mise exec -- julia --project=. scripts/run_simulation.jl
 
 %-export:
 	LOCATION=$* mise exec -- julia --project=. scripts/run_export.jl
+
+%-long-export:
+	LOCATION=$* STEPS=400 mise exec -- julia --project=. scripts/run_export.jl
 
 %-headless:
 	LOCATION=$* mise exec -- julia --project=. -e '\

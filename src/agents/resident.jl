@@ -50,45 +50,51 @@ For bus, the total time includes:
   walk_to_stop (5 km/h, ~300m) + wait (headway/2) + ride (25 km/h) + walk_from_stop
 """
 function compute_commute_time(model, agent::Resident)
+    cfg = model.config
     d_km = agent.cached_commute_km
 
     if agent.commute_mode == :train
         # Train commute: walk to station + wait + ride
-        # Walk: ~1 km to station at 5 km/h = 12 min
-        walk_time = 12.0
-        # Wait: regional headway ~30 min, half-headway = 15 min
-        wait_time = 15.0
+        walk_time = cfg.walk_to_train_min
+        wait_time = cfg.train_wait_min
         # Ride: use the shortest external city train time from config
         ride_time = 30.0  # default fallback
-        for city in model.config.external_cities
+        for city in cfg.external_cities
             city.train_time_min === nothing && continue
             ride_time = min(ride_time, city.train_time_min)
         end
         return walk_time + wait_time + ride_time
     elseif agent.commute_mode == :car
-        # Effective urban speed from config (default 30 km/h) + parking time
-        return (d_km / model.config.car_speed_kmh) * 60.0 + model.config.car_parking_min
+        # Apply congestion multiplier to car travel time (Phase 12A)
+        cong_mult = _car_congestion_mult(model, agent)
+        return (d_km / cfg.car_speed_kmh) * 60.0 * cong_mult + cfg.car_parking_min
     elseif agent.commute_mode == :cycle
-        # E-bike speed from config (default 15 km/h, urban with stops)
-        return (d_km / model.config.cycle_speed_kmh) * 60.0
+        return (d_km / cfg.cycle_speed_kmh) * 60.0
     elseif agent.commute_mode == :bus
-        # Bus time = walk to stop + wait + ride + walk from stop
-        # Average walk to stop: ~300m at 5 km/h = 3.6 min
-        walk_time = 2.0 * (0.3 / 5.0) * 60.0  # both ends
-
-        # Wait time: half the headway. Average frequency from active routes.
-        avg_freq = _average_bus_frequency(model)
-        # freq = trips/day, headway = minutes between trips
-        # Assuming 16-hour operating day: headway = 960/freq minutes
-        wait_time = avg_freq > 0.0 ? (960.0 / avg_freq) / 2.0 : 30.0
-
-        # Ride: 25 km/h (lower than car due to stops)
-        ride_time = (d_km / 25.0) * 60.0
-
-        return walk_time + wait_time + ride_time
+        return _compute_bus_time(d_km, _average_peak_frequency(model), cfg)
     else  # :walk
-        return (d_km / 5.0) * 60.0
+        return (d_km / cfg.walk_speed_kmh) * 60.0
     end
+end
+
+"""
+    _compute_bus_time(d_km, avg_peak_freq, cfg) -> Float64
+
+Shared bus commute time computation used by both `compute_commute_time`
+and `choose_commute_mode!`. Includes walk access (both ends), wait (half-headway),
+and ride time.
+"""
+function _compute_bus_time(d_km::Float64, avg_peak_freq::Float64, cfg::SimConfig)
+    # Walk to/from stop: both ends
+    walk_time = 2.0 * (cfg.walk_to_stop_km / cfg.walk_speed_kmh) * 60.0
+
+    # Wait time: half the headway during peak hours
+    wait_time = avg_peak_freq > 0.0 ? (60.0 / avg_peak_freq) / 2.0 : 30.0
+
+    # Ride: bus in-vehicle speed (lower than car due to stops)
+    ride_time = (d_km / cfg.bus_ride_speed_kmh) * 60.0
+
+    return walk_time + wait_time + ride_time
 end
 
 """
@@ -101,6 +107,23 @@ function _average_bus_frequency(model)
     active = filter(r -> r.active, transit.routes)
     isempty(active) && return 0.0
     return sum(r.frequency for r in active) / length(active)
+end
+
+"""
+    _average_peak_frequency(model) -> Float64
+
+Average peak frequency (trips/hr) across active bus routes.
+Used for commute time wait calculation — commuters travel during peak hours.
+"""
+function _average_peak_frequency(model)
+    transit = model.transit
+    active = filter(r -> r.active, transit.routes)
+    isempty(active) && return 0.0
+    avg_peak = sum(r.peak_frequency for r in active) / length(active)
+    # If peak frequencies are zero (old data), fall back to daily freq / operating hours
+    avg_peak > 0.0 && return avg_peak
+    avg_daily = sum(r.frequency for r in active) / length(active)
+    return avg_daily / model.config.bus_operating_hours
 end
 
 """
@@ -125,35 +148,18 @@ function compute_satisfaction(model, agent::Resident)
 
     # Commute component (capped so it doesn't go negative)
     t = agent.commute_time
-    commute_util = max(0.0, 1.0 - t / 90.0)
+    commute_util = max(0.0, 1.0 - t / cfg.commute_misery_min)
 
     # Rent/income: land_value as proxy for rent per m² * typical apartment ~50m²
     monthly_rent = home.land_value * 50.0 * 0.01  # 1% of property value per month
     rent_util = max(0.0, 1.0 - monthly_rent / agent.income)
 
-    # Green and service access from LandMix fractions in neighborhood
-    # Radius 4 cells × 50m = 200m physical radius
-    green_sum = 0.0
-    service_sum = 0.0
-    total_count = 0
-    hr, hc = agent.home_zone
-    for dr in -4:4, dc in -4:4
-        nr, nc = hr + dr, hc + dc
-        if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
-            mix = grid.parcels[nr, nc].land_mix
-            green_sum += fraction(mix, PARK) + fraction(mix, FARMLAND)
-            service_sum += fraction(mix, SHOP)
-            total_count += 1
-        end
-    end
-    green_access = total_count > 0 ? green_sum / total_count : 0.0
-    service_access = total_count > 0 ? service_sum / total_count : 0.0
+    # Green and service access from pre-computed neighborhood stats (Phase 12D)
+    green_access = home.nearby_green_frac
+    service_access = home.nearby_service_frac
 
-    # School proximity (opt-in via w_school > 0)
-    school_util = 0.0
-    if cfg.w_school > 0.0
-        school_util = _school_proximity_utility(home, model.map_features)
-    end
+    # School proximity (opt-in via w_school > 0, pre-computed in Phase 12C)
+    school_util = cfg.w_school > 0.0 ? home.school_proximity : 0.0
 
     # Compute weighted utility — renormalize weights if w_school > 0
     w_total = cfg.w_commute + cfg.w_rent + cfg.w_green + cfg.w_service + cfg.w_school
@@ -171,15 +177,14 @@ function compute_satisfaction(model, agent::Resident)
 end
 
 """
-    _school_proximity_utility(home_parcel, features::MapFeatures) -> Float64
+    _school_proximity_utility(home_parcel, features::MapFeatures, school_max_km) -> Float64
 
-School proximity utility: 1 - clamp(d_nearest_school_km / 3.0, 0, 1).
-3 km = maximum acceptable school distance (Polish gmina guidelines).
-
-Returns 1.0 if a school is at the parcel location, 0.0 if > 3 km away.
+School proximity utility: 1 - clamp(d_nearest_school_km / school_max_km, 0, 1).
+Returns 1.0 if a school is at the parcel location, 0.0 if beyond threshold.
 """
-function _school_proximity_utility(home_parcel, features::MapFeatures)
-    d_min_km = 3.0  # threshold (returns 0.0 beyond this)
+function _school_proximity_utility(home_parcel, features::MapFeatures,
+                                    school_max_km::Float64=3.0)
+    d_min_km = school_max_km
 
     for pf in features.points
         (pf.feature_type == :school || pf.feature_type == :kindergarten) || continue
@@ -188,7 +193,7 @@ function _school_proximity_utility(home_parcel, features::MapFeatures)
         d < d_min_km && (d_min_km = d)
     end
 
-    return 1.0 - clamp(d_min_km / 3.0, 0.0, 1.0)
+    return 1.0 - clamp(d_min_km / school_max_km, 0.0, 1.0)
 end
 
 """
@@ -221,10 +226,9 @@ function maybe_relocate!(model, agent::Resident)
                               grid.parcels[agent.work_zone...].center_lon)
         score = -d_work + p.transit_score * 2.0 - p.land_value * 0.01
 
-        # School proximity bonus for agents with school preference
+        # School proximity bonus (pre-computed in Phase 12C)
         if cfg.w_school > 0.0
-            school_util = _school_proximity_utility(p, model.map_features)
-            score += school_util * 2.0  # boost if nearest school < 1 km
+            score += p.school_proximity * 2.0  # boost if nearest school < 1 km
         end
         if score > best_value
             best_value = score
@@ -248,4 +252,17 @@ function maybe_relocate!(model, agent::Resident)
             move_agent!(agent, OSM.nearest_road(new_node, model), model)
         end
     end
+end
+
+"""
+    _car_congestion_mult(model, agent::Resident) -> Float64
+
+Look up the BPR congestion multiplier for car travel based on agent's home zone.
+Returns 1.0 (free flow) if congestion model is not initialized.
+"""
+function _car_congestion_mult(model, agent::Resident)
+    cong = model.congestion
+    cong === nothing && return 1.0
+    home = model.zone_grid.parcels[agent.home_zone...]
+    return congestion_multiplier(cong, home.distance_to_center_km)
 end

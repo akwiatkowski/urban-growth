@@ -59,18 +59,49 @@ Get the fraction of a specific land use in the mix.
 fraction(mix::LandMix, lu::LandUse) = mix[Int(lu) + 1]
 
 """
+    TIE_PRIORITY
+
+Priority order for breaking ties in `dominant_use` when fractions are within ε.
+Higher priority (lower index) wins. Rationale: RESIDENTIAL is the most common
+land use in a growing town and the most impactful for agent behavior; SHOP and
+WORK follow as employment generators; PARK and FARMLAND are passive; VACANT
+is the least meaningful classification.
+"""
+const TIE_PRIORITY = (RESIDENTIAL, SHOP, WORK, PARK, FARMLAND, VACANT)
+
+# Precomputed: TIE_PRIORITY[i] → priority rank (1 = highest)
+const _TIE_RANK = let ranks = zeros(Int, 6)
+    for (rank, lu) in enumerate(TIE_PRIORITY)
+        ranks[Int(lu) + 1] = rank
+    end
+    ntuple(i -> ranks[i], 6)
+end
+
+"""
     dominant_use(mix::LandMix) -> LandUse
 
 Return the land use type with the highest fraction in the mix.
-Ties broken by enum order (lower enum value wins).
+When two or more fractions are within ε=1e-10 of the maximum,
+ties are broken by `TIE_PRIORITY` (RESIDENTIAL > SHOP > WORK > PARK > FARMLAND > VACANT).
 """
 function dominant_use(mix::LandMix)
-    best_idx = 1
+    # Find the maximum fraction value
     best_val = mix[1]
     for i in 2:6
-        if mix[i] > best_val
-            best_val = mix[i]
-            best_idx = i
+        mix[i] > best_val && (best_val = mix[i])
+    end
+
+    # Among all fractions within ε of the max, pick the one with best priority rank
+    ε = 1e-10
+    best_idx = 1
+    best_rank = 7  # worse than any real rank
+    for i in 1:6
+        if best_val - mix[i] <= ε
+            rank = _TIE_RANK[i]
+            if rank < best_rank
+                best_rank = rank
+                best_idx = i
+            end
         end
     end
     return LandUse(best_idx - 1)
@@ -106,14 +137,37 @@ mutable struct LandParcel
     building_area_m2::Float64         # total building footprint area in m²
     amenity_count::Int                # number of amenity POIs in this cell
     shop_count::Int                   # number of shop POIs in this cell
+
+    # ── Pre-computed static fields (Phase 12C) ────────────────────────────
+    # Set once by precompute_static_fields!() after features loaded.
+    distance_to_center_km::Float64    # haversine to cfg center, eliminates per-step recalc
+    school_proximity::Float64         # 0-1, school utility for satisfaction
+    has_train_access::Bool            # true if within train_access_km of a station
+
+    # ── Per-step neighborhood stats (Phase 12D) ──────────────────────────
+    # Updated once per step by update_neighborhood_stats!(), replaces 4+ radius scans.
+    nearby_population::Int            # sum of pop in radius-4 neighborhood (200m)
+    nearby_green_frac::Float64        # mean (PARK+FARMLAND) fraction in radius-4
+    nearby_service_frac::Float64      # mean SHOP fraction in radius-4
+    nearby_population_r6::Int         # sum of pop in radius-6 neighborhood (300m, for business)
+
+    # ── Bidirectional transition tracking (Phase 12F) ─────────────────────
+    vacancy_quarters::Int             # consecutive quarters with 0 population / no business
+    last_satisfaction::Float64        # average satisfaction of residents (for decline check)
 end
 
 LandParcel(lu::LandUse, lat::Float64, lon::Float64) = LandParcel(
-    pure_mix(lu), 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0
+    pure_mix(lu), 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0,
+    0.0, 0.0, false,
+    0, 0.0, 0.0, 0,
+    0, 0.5
 )
 
 LandParcel(mix::LandMix, lat::Float64, lon::Float64) = LandParcel(
-    mix, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0
+    mix, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0,
+    0.0, 0.0, false,
+    0, 0.0, 0.0, 0,
+    0, 0.5
 )
 
 """

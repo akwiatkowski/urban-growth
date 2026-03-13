@@ -129,7 +129,7 @@ function export_commute_flow_map(model, output_dir)
     faint_colors = Matrix{RGBAf}(undef, size(colors)...)
     for i in eachindex(colors)
         c = colors[i]
-        faint_colors[i] = RGBAf(red(c), green(c), blue(c), 0.15)
+        faint_colors[i] = RGBAf(c.r, c.g, c.b, 0.15)
     end
     image!(ax, lons[1]..lons[end], lats[1]..lats[end], faint_colors)
 

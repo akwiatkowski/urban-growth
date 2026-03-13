@@ -111,9 +111,7 @@ function collect_metrics!(model)
     outer_total = 0
     for r in 1:grid.rows, c in 1:grid.cols
         p = grid.parcels[r, c]
-        d = haversine_km(p.center_lat, p.center_lon,
-                         model.config.center_lat, model.config.center_lon)
-        if d > 3.0
+        if p.distance_to_center_km > 3.0
             outer_total += 1
             mix = p.land_mix
             outer_developed += fraction(mix, RESIDENTIAL) + fraction(mix, SHOP) + fraction(mix, WORK)
@@ -132,4 +130,16 @@ function collect_metrics!(model)
 
     # Active bus routes
     push!(history[:bus_routes_active], Float64(count(r -> r.active, transit.routes)))
+
+    # Congestion V/C ratios (Phase 12A)
+    cong = model.congestion
+    if cong !== nothing && cong.n_rings >= 1
+        vc_inner = cong.ring_volume[1] / cong.ring_capacity[1]
+        vc_outer = cong.ring_volume[end] / cong.ring_capacity[end]
+        push!(history[:congestion_inner], vc_inner)
+        push!(history[:congestion_outer], vc_outer)
+    else
+        push!(history[:congestion_inner], 0.0)
+        push!(history[:congestion_outer], 0.0)
+    end
 end

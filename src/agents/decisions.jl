@@ -46,8 +46,8 @@ function choose_commute_mode!(model, agent::Resident)
     ivt_m = cfg.ivt_multiplier_transit  # transit time discount factor
 
     # ── Walk ────────────────────────────────────────────────────────────────
-    walk_time = (d_km / 5.0) * 60.0  # 5 km/h walking speed
-    walk_feasible = walk_time < 15.0
+    walk_time = (d_km / cfg.walk_speed_kmh) * 60.0
+    walk_feasible = walk_time < cfg.walk_max_min
     gc_walk = walk_feasible ? vot * walk_time : Inf  # zero monetary cost
 
     # ── Cycle ───────────────────────────────────────────────────────────────
@@ -57,34 +57,40 @@ function choose_commute_mode!(model, agent::Resident)
 
     # ── Bus ─────────────────────────────────────────────────────────────────
     gc_bus = Inf
-    if home.transit_score > 0.2 && work.transit_score > 0.2
-        # Walk to/from stop: ~300m each end at 5 km/h = 3.6 min each
-        walk_access = 2.0 * (0.3 / 5.0) * 60.0
-        # Wait: half-headway. headway = operating_day / frequency
-        avg_freq = _average_bus_frequency(model)
-        wait_time = avg_freq > 0.0 ? (960.0 / avg_freq) / 2.0 : 30.0
-        # Ride: 25 km/h (lower than car due to stops and detours)
-        ride_time = (d_km / 25.0) * 60.0
-        bus_time = walk_access + wait_time + ride_time
-
-        # Transit time discounted by IVT multiplier (passengers can be productive)
+    # Try transit graph first (supports transfers)
+    tg = model.transit_graph
+    if !isempty(tg.stop_ids)
+        result = transit_travel_time(model, agent.home_zone, agent.work_zone)
+        if result !== nothing
+            # Transit graph gives total time including walk access + transfers
+            bus_time = result.time_min + result.n_transfers * cfg.transfer_penalty_min
+            # Add wait time for first boarding (half-headway at peak)
+            avg_peak = _average_peak_frequency(model)
+            wait_time = avg_peak > 0.0 ? (60.0 / avg_peak) / 2.0 : 15.0
+            bus_time += wait_time
+            gc_bus = vot * ivt_m * bus_time + cfg.bus_cost_per_trip
+        end
+    elseif home.transit_score > 0.2 && work.transit_score > 0.2
+        # Fallback: simple estimate when transit graph not yet built
+        bus_time = _compute_bus_time(d_km, _average_peak_frequency(model), cfg)
         gc_bus = vot * ivt_m * bus_time + cfg.bus_cost_per_trip
     end
 
     # ── Train ───────────────────────────────────────────────────────────────
     gc_train = Inf
-    if !isempty(cfg.external_cities) && _has_train_access(model, agent)
+    if !isempty(cfg.external_cities) && home.has_train_access
         for city in cfg.external_cities
             city.train_time_min === nothing && continue
-            # Train time: walk to station (12 min) + wait (15 min) + ride
-            train_time = 12.0 + 15.0 + city.train_time_min
+            train_time = cfg.walk_to_train_min + cfg.train_wait_min + city.train_time_min
             gc_candidate = vot * ivt_m * train_time + cfg.train_cost_per_trip
             gc_train = min(gc_train, gc_candidate)
         end
     end
 
     # ── Car (always feasible) ───────────────────────────────────────────────
-    car_time = (d_km / cfg.car_speed_kmh) * 60.0 + cfg.car_parking_min
+    # Apply BPR congestion multiplier to car travel time (Phase 12A)
+    cong_mult = _car_congestion_mult(model, agent)
+    car_time = (d_km / cfg.car_speed_kmh) * 60.0 * cong_mult + cfg.car_parking_min
     gc_car = vot * car_time + cfg.car_cost_per_km * d_km * 2.0
 
     # ── Choose minimum generalized cost ─────────────────────────────────────
@@ -109,23 +115,60 @@ function choose_commute_mode!(model, agent::Resident)
     end
 
     agent.commute_mode = best_mode
+
+    # Record bus boarding/alighting for stop-level tracking
+    if best_mode == :bus
+        _record_bus_usage!(model, agent)
+    end
+end
+
+"""
+    _record_bus_usage!(model, agent::Resident)
+
+Increment boarding/alighting counters on the transit stops used by this agent.
+Uses transit_travel_time result to identify which stops were used.
+"""
+function _record_bus_usage!(model, agent::Resident)
+    tg = model.transit_graph
+    isempty(tg.stop_ids) && return
+
+    result = transit_travel_time(model, agent.home_zone, agent.work_zone)
+    result === nothing && return
+
+    # Find and increment boarding stop
+    for route in model.transit.routes
+        route.active || continue
+        for stop in route.stops
+            if stop.node_id == result.board_stop_id
+                stop.daily_boardings += 1.0
+                break
+            end
+        end
+        for stop in route.stops
+            if stop.node_id == result.alight_stop_id
+                stop.daily_alightings += 1.0
+                break
+            end
+        end
+    end
 end
 
 """
     _has_train_access(model, agent::Resident) -> Bool
 
-Check if agent's home zone is within ~1 km walk of a train station.
+Check if agent's home zone is within `train_access_km` walk of a train station.
 Uses MapFeatures point data for :train_station features.
 """
 function _has_train_access(model, agent::Resident)
     grid = model.zone_grid
     home = grid.parcels[agent.home_zone...]
     features = model.map_features
+    max_d = model.config.train_access_km
 
     for pf in features.points
         pf.feature_type == :train_station || continue
         d = haversine_km(home.center_lat, home.center_lon, pf.lat, pf.lon)
-        d <= 1.0 && return true
+        d <= max_d && return true
     end
     return false
 end

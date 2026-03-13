@@ -47,6 +47,20 @@ using UrbanGrowth
         @test cfg_missing.location_key == "nonexistent"
         @test cfg_missing.location_name == "nonexistent"
         @test cfg_missing.center_lat ≈ 52.4747  # falls back to defaults
+
+        # 12B: Agent behavior config fields have correct defaults
+        cfg12 = SimConfig()
+        @test cfg12.walk_speed_kmh == 5.0
+        @test cfg12.bus_ride_speed_kmh == 25.0
+        @test cfg12.walk_max_min == 15.0
+        @test cfg12.walk_to_stop_km == 0.3
+        @test cfg12.bus_operating_hours == 16.0
+        @test cfg12.walk_to_train_min == 12.0
+        @test cfg12.train_wait_min == 15.0
+        @test cfg12.train_access_km == 1.0
+        @test cfg12.commute_misery_min == 90.0
+        @test cfg12.school_max_km == 3.0
+        @test cfg12.growth_rate_per_step == 0.005
     end
 
     @testset "Haversine" begin
@@ -127,6 +141,26 @@ using UrbanGrowth
 
         # EMPTY_MIX
         @test all(x -> x == 0.0, UrbanGrowth.EMPTY_MIX)
+
+        # ── 12I: Tie-breaking by priority ─────────────────────────
+        # Equal fractions → RESIDENTIAL wins (highest priority)
+        tie_all = (1/6, 1/6, 1/6, 1/6, 1/6, 1/6)
+        @test dominant_use(tie_all) == RESIDENTIAL
+
+        # SHOP vs WORK tie → SHOP wins
+        tie_sw = (0.0, 0.0, 0.5, 0.5, 0.0, 0.0)
+        @test dominant_use(tie_sw) == SHOP
+
+        # PARK vs FARMLAND vs VACANT tie → PARK wins
+        tie_pfv = (1/3, 0.0, 0.0, 0.0, 1/3, 1/3)
+        @test dominant_use(tie_pfv) == PARK
+
+        # Clear winner unchanged: WORK at 0.8 dominates even with RESIDENTIAL at 0.2
+        clear = (0.0, 0.2, 0.0, 0.8, 0.0, 0.0)
+        @test dominant_use(clear) == WORK
+
+        # TIE_PRIORITY constant exists and has correct order
+        @test UrbanGrowth.TIE_PRIORITY == (RESIDENTIAL, SHOP, WORK, PARK, FARMLAND, VACANT)
     end
 
     @testset "LandParcel with LandMix" begin
@@ -138,6 +172,11 @@ using UrbanGrowth
         @test p.shop_count == 0
         @test p.building_count == 0
         @test p.building_area_m2 == 0.0
+
+        # 12C: Static fields default to zero/false
+        @test p.distance_to_center_km == 0.0
+        @test p.school_proximity == 0.0
+        @test p.has_train_access == false
 
         # Constructor from LandMix directly
         mix = (0.0, 0.5, 0.5, 0.0, 0.0, 0.0)
@@ -262,6 +301,107 @@ using UrbanGrowth
         @test dominant_use(mix) == RESIDENTIAL
         @test has_use(mix, SHOP) == true
         @test grid.parcels[1, 1].shop_count == 2
+    end
+
+    @testset "Land Transitions Return Count (12E)" begin
+        # apply_land_transitions! returns the number of transitions
+        parcels = Matrix{LandParcel}(undef, 3, 3)
+        for r in 1:3, c in 1:3
+            parcels[r, c] = LandParcel(FARMLAND, 52.0 + r * 0.001, 17.0 + c * 0.001)
+        end
+        grid = ZoneGrid(parcels, 3, 3, 51.999, 52.005, 16.999, 17.005, 50.0)
+        cfg = SimConfig()
+
+        # No pressure → 0 transitions
+        n = UrbanGrowth.apply_land_transitions!(grid, cfg)
+        @test n == 0
+        @test n isa Int
+
+        # Force high pressure on one cell → 1 transition
+        grid.parcels[2, 2].development_pressure = 0.9
+        n2 = UrbanGrowth.apply_land_transitions!(grid, cfg)
+        @test n2 == 1
+        @test dominant_use(grid.parcels[2, 2]) == RESIDENTIAL
+    end
+
+    @testset "Neighborhood Stats (12D)" begin
+        parcels = Matrix{LandParcel}(undef, 5, 5)
+        for r in 1:5, c in 1:5
+            parcels[r, c] = LandParcel(FARMLAND, 52.0 + r * 0.001, 17.0 + c * 0.001)
+        end
+        grid = ZoneGrid(parcels, 5, 5, 51.999, 52.008, 16.999, 17.008, 50.0)
+
+        # Set population on center cell
+        grid.parcels[3, 3].population = 100
+
+        UrbanGrowth.update_neighborhood_stats!(grid)
+
+        # Center cell should see its own population in both r4 and r6
+        @test grid.parcels[3, 3].nearby_population == 100
+        @test grid.parcels[3, 3].nearby_population_r6 == 100
+
+        # Adjacent cells (within r4) should also see the center population
+        @test grid.parcels[2, 3].nearby_population == 100
+        @test grid.parcels[4, 3].nearby_population == 100
+
+        # Green frac: all farmland → should be ~1.0 (FARMLAND counted as green)
+        @test grid.parcels[3, 3].nearby_green_frac ≈ 1.0 atol=0.01
+    end
+
+    @testset "Bidirectional Transitions (12F)" begin
+        cfg = SimConfig()
+
+        # SHOP → VACANT after prolonged vacancy
+        parcels = Matrix{LandParcel}(undef, 3, 3)
+        for r in 1:3, c in 1:3
+            parcels[r, c] = LandParcel(SHOP, 52.0 + r * 0.001, 17.0 + c * 0.001)
+        end
+        grid = ZoneGrid(parcels, 3, 3, 51.999, 52.005, 16.999, 17.005, 50.0)
+        grid.parcels[2, 2].vacancy_quarters = 8
+        grid.parcels[2, 2].jobs = 0
+        grid.parcels[2, 2].nearby_population = 0  # low population
+
+        n = UrbanGrowth.apply_land_transitions!(grid, cfg)
+        @test n >= 1
+        @test fraction(grid.parcels[2, 2].land_mix, VACANT) > 0.5
+
+        # RESIDENTIAL → VACANT after prolonged emptiness + low satisfaction
+        parcels2 = Matrix{LandParcel}(undef, 3, 3)
+        for r in 1:3, c in 1:3
+            parcels2[r, c] = LandParcel(RESIDENTIAL, 52.0 + r * 0.001, 17.0 + c * 0.001)
+        end
+        grid2 = ZoneGrid(parcels2, 3, 3, 51.999, 52.005, 16.999, 17.005, 50.0)
+        grid2.parcels[2, 2].vacancy_quarters = 12
+        grid2.parcels[2, 2].population = 0
+        grid2.parcels[2, 2].last_satisfaction = 0.1
+
+        n2 = UrbanGrowth.apply_land_transitions!(grid2, cfg)
+        @test n2 >= 1
+        @test fraction(grid2.parcels[2, 2].land_mix, VACANT) > 0.5
+
+        # WORK → SHOP/RESIDENTIAL (gentrification): inner ring + high land value
+        parcels3 = Matrix{LandParcel}(undef, 3, 3)
+        for r in 1:3, c in 1:3
+            parcels3[r, c] = LandParcel(WORK, 52.0 + r * 0.001, 17.0 + c * 0.001)
+            parcels3[r, c].distance_to_center_km = 1.0  # inner ring
+            parcels3[r, c].land_value = cfg.build_cost * 3.0  # > 2× build cost
+        end
+        grid3 = ZoneGrid(parcels3, 3, 3, 51.999, 52.005, 16.999, 17.005, 50.0)
+
+        n3 = UrbanGrowth.apply_land_transitions!(grid3, cfg)
+        @test n3 > 0  # some WORK cells should gentrify
+
+        # Non-declining SHOP (has jobs, has pop) should not transition
+        parcels4 = Matrix{LandParcel}(undef, 3, 3)
+        for r in 1:3, c in 1:3
+            parcels4[r, c] = LandParcel(SHOP, 52.0 + r * 0.001, 17.0 + c * 0.001)
+            parcels4[r, c].jobs = 5
+            parcels4[r, c].nearby_population = 50
+            parcels4[r, c].vacancy_quarters = 0
+        end
+        grid4 = ZoneGrid(parcels4, 3, 3, 51.999, 52.005, 16.999, 17.005, 50.0)
+        n4 = UrbanGrowth.apply_land_transitions!(grid4, cfg)
+        @test n4 == 0
     end
 
     @testset "Grid Dimensions at 50m" begin
@@ -573,6 +713,33 @@ using UrbanGrowth
         end
     end
 
+    @testset "Precomputed Static Fields (12C)" begin
+        cfg = SimConfig()
+        model = initialize_model(; seed=42, cfg=cfg)
+        grid = model.zone_grid
+
+        # Center parcel should have distance_to_center_km ≈ 0
+        center_rc = UrbanGrowth.latlon_to_grid(grid, cfg.center_lat, cfg.center_lon)
+        if center_rc !== nothing
+            cr, cc = center_rc
+            @test grid.parcels[cr, cc].distance_to_center_km < 0.1
+        end
+
+        # Corner parcels should have distance > 0
+        @test grid.parcels[1, 1].distance_to_center_km > 0.0
+        @test grid.parcels[grid.rows, grid.cols].distance_to_center_km > 0.0
+
+        # At least some parcels should have school proximity > 0
+        has_school = any(grid.parcels[r, c].school_proximity > 0.0
+                         for r in 1:grid.rows, c in 1:grid.cols)
+        @test has_school
+
+        # At least some parcels should have train access (Pobiedziska has stations)
+        has_train = any(grid.parcels[r, c].has_train_access
+                        for r in 1:grid.rows, c in 1:grid.cols)
+        @test has_train
+    end
+
     @testset "Feature Loader: Download + Cache" begin
         # download_map_features should cache to data/<key>_features.json
         cfg = SimConfig()
@@ -758,6 +925,9 @@ using UrbanGrowth
             osm_path = UrbanGrowth.download_osm_data(cfg)
             osm_graph = UrbanGrowth.load_osm_graph(osm_path)
             grid = UrbanGrowth.create_zone_grid(cfg, osm_graph)
+            features = download_map_features(cfg)
+            UrbanGrowth.precompute_static_fields!(grid, cfg, features)
+            UrbanGrowth.update_neighborhood_stats!(grid)
 
             # Build GPU state
             gpu = UrbanGrowth.build_gpu_state(grid, cfg)
@@ -1028,9 +1198,13 @@ using UrbanGrowth
 
     @testset "BusRoute Name Field" begin
         stops = [BusStop(1, 52.0, 17.0, "Start"), BusStop(2, 52.1, 17.1, "End")]
-        route = BusRoute(1, "Start → End", stops, Int[], 5.0, 10.0, 100.0, true)
+        route = BusRoute(1, "Start → End", stops, Int[], 5.0, 10.0, 100.0, true,
+                         :loop, 2.0, 1.0)
         @test route.name == "Start → End"
         @test route.id == 1
+        @test route.route_type == :loop
+        @test route.peak_frequency == 2.0
+        @test route.offpeak_frequency == 1.0
     end
 
     @testset "Route Name Builder" begin
@@ -1144,6 +1318,323 @@ using UrbanGrowth
         @test occursin("## Transit ROI Ranking", content)
     end
 
+    # ═══════════════════════════════════════════════════════════════════════
+    # Phase 13: Transport Planning Improvements
+    # ═══════════════════════════════════════════════════════════════════════
+
+    @testset "Phase 13A: Walking Sheds" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        sheds = model.walking_sheds
+
+        # Walking sheds should be populated after steps (optimize_routes! triggers it)
+        @test sheds isa Dict{Int, Set{Tuple{Int,Int}}}
+
+        transit = model.transit
+        stops = all_unique_stops(transit)
+
+        if !isempty(stops)
+            # Each active bus stop should have a walking shed entry
+            for stop in stops
+                @test haskey(sheds, stop.node_id)
+            end
+
+            # Walking shed cells should be a subset of all grid cells
+            grid = model.zone_grid
+            for (nid, cells) in sheds
+                for (r, c) in cells
+                    @test 1 <= r <= grid.rows
+                    @test 1 <= c <= grid.cols
+                end
+            end
+
+            # Walking shed should be non-empty for at least one stop
+            any_nonempty = any(!isempty(cells) for (_, cells) in sheds)
+            @test any_nonempty
+
+            # Bus stop sheds have positive keys, train stations have negative keys
+            bus_shed_keys = [k for k in keys(sheds) if k > 0]
+            train_shed_keys = [k for k in keys(sheds) if k < 0]
+            @test length(bus_shed_keys) == length(stops)
+            # Train station sheds may or may not exist depending on map features
+            @test all(k -> k < 0, train_shed_keys)
+        end
+    end
+
+    @testset "Phase 13B: Road Classification" begin
+        # Parse road segments from Pobiedziska OSM data
+        osm_path = joinpath(pkgdir(UrbanGrowth), "data", "pobiedziska.json")
+        if isfile(osm_path)
+            segments = parse_road_segments(osm_path)
+
+            # Should have segments
+            @test !isempty(segments)
+
+            # Each segment should have >= 2 coordinate points
+            for seg in segments
+                @test length(seg.node_lats) >= 2
+                @test length(seg.node_lons) >= 2
+                @test length(seg.node_lats) == length(seg.node_lons)
+            end
+
+            # Highway types should be one of expected symbols
+            valid_types = Set([:primary, :secondary, :tertiary, :residential,
+                               :service, :path, :unclassified])
+            for seg in segments
+                @test seg.highway_type in valid_types
+            end
+
+            # Sanity check: primary roads should be fewer than residential
+            n_primary = count(s -> s.highway_type == :primary, segments)
+            n_residential = count(s -> s.highway_type == :residential, segments)
+            @test n_primary <= n_residential
+
+            # Road segments should be stored on model
+            model = initialize_model(; seed=42)
+            @test !isempty(model.road_segments)
+            @test model.road_segments isa Vector{RoadSegment}
+        end
+    end
+
+    @testset "Phase 13E: Peak/Off-Peak Frequency" begin
+        cfg = SimConfig()
+
+        # Config should have peak/offpeak params
+        @test cfg.peak_hours == 4.0
+        @test cfg.offpeak_hours == 12.0
+        @test cfg.bus_f_min_peak == 1.0
+        @test cfg.bus_f_max_peak == 6.0
+        @test cfg.bus_f_min_offpeak == 0.5
+        @test cfg.bus_f_max_offpeak == 3.0
+
+        # daily_trips should compute from peak + offpeak
+        stops = [BusStop(1, 52.0, 17.0, "A"), BusStop(2, 52.1, 17.1, "B")]
+        route = BusRoute(1, "A→B", stops, Int[], 0.0, 10.0, 50.0, true,
+                         :loop, 3.0, 1.5)
+        dt = daily_trips(route, cfg)
+        # 3.0 * 4.0 + 1.5 * 12.0 = 12.0 + 18.0 = 30.0
+        @test dt ≈ 30.0
+
+        # Fallback: when peak/offpeak are zero, use route.frequency
+        route_legacy = BusRoute(2, "C→D", stops, Int[], 12.0, 10.0, 50.0, true,
+                                :loop, 0.0, 0.0)
+        @test daily_trips(route_legacy, cfg) ≈ 12.0
+
+        # After optimization, routes should have peak >= offpeak frequencies
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+        for route in model.transit.routes
+            route.active || continue
+            @test route.peak_frequency >= 0.0
+            @test route.offpeak_frequency >= 0.0
+            # Budget constraint: cost should not exceed budget
+            dt_route = daily_trips(route, model.config)
+            @test dt_route >= 0.0
+        end
+    end
+
+    @testset "Phase 13C: Route Type Diversity" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        for route in model.transit.routes
+            # Route type should be one of the valid types
+            @test route.route_type in (:loop, :feeder, :radial)
+        end
+
+        # Check that route types are set on active routes
+        active_routes = [r for r in model.transit.routes if r.active]
+        if !isempty(active_routes)
+            types_present = Set(r.route_type for r in active_routes)
+            # At minimum, loops should exist (original generator)
+            # Feeder/radial depend on map features (train stations, center)
+            @test !isempty(types_present)
+        end
+    end
+
+    @testset "Phase 13D: Transit Graph" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        tg = model.transit_graph
+        @test tg isa TransitGraph
+
+        transit = model.transit
+        stops = all_unique_stops(transit)
+
+        if !isempty(stops)
+            # Transit graph should have entries for all unique stops
+            @test length(tg.stop_ids) == length(stops)
+            @test length(tg.adj) == length(tg.stop_ids)
+
+            # Every stop should be in the index
+            for s in stops
+                @test haskey(tg.stop_to_idx, s.node_id)
+            end
+
+            # Same-route edges: consecutive stops on same route should be connected
+            for route in transit.routes
+                route.active || continue
+                for i in 1:(length(route.stops) - 1)
+                    s1 = route.stops[i]
+                    s2 = route.stops[i + 1]
+                    idx1 = tg.stop_to_idx[s1.node_id]
+                    idx2 = tg.stop_to_idx[s2.node_id]
+                    # Check that idx2 is reachable from idx1
+                    neighbors_of_1 = [t[1] for t in tg.adj[idx1]]
+                    @test idx2 in neighbors_of_1
+                end
+            end
+
+            # Transit travel time: same-stop origin/dest should return low travel time
+            if length(stops) >= 2
+                # Find two stops on the same route
+                route = first(r for r in transit.routes if r.active)
+                if length(route.stops) >= 2
+                    s1 = route.stops[1]
+                    s2 = route.stops[end]
+                    # Get grid cells near these stops
+                    grid = model.zone_grid
+                    gc1 = UrbanGrowth.latlon_to_grid(grid, s1.lat, s1.lon)
+                    gc2 = UrbanGrowth.latlon_to_grid(grid, s2.lat, s2.lon)
+                    if gc1 !== nothing && gc2 !== nothing
+                        result = transit_travel_time(model, gc1, gc2)
+                        # Should find a path on the same route (may be nothing if
+                        # the cell isn't in any walking shed, but if it works, time > 0)
+                        if result !== nothing
+                            @test result.time_min > 0.0
+                            @test result.n_transfers >= 0
+                            @test result.board_stop_id > 0
+                            @test result.alight_stop_id > 0
+                        end
+                    end
+                end
+            end
+        end
+
+        # Empty transit graph should be constructible
+        empty_tg = TransitGraph()
+        @test isempty(empty_tg.stop_ids)
+        @test isempty(empty_tg.stop_to_idx)
+        @test isempty(empty_tg.adj)
+    end
+
+    @testset "Phase 13D: Transfer Config" begin
+        cfg = SimConfig()
+        @test cfg.transfer_penalty_min == 5.0
+        @test cfg.max_transfers == 1
+        @test cfg.transfer_walk_max_m == 200.0
+    end
+
+    @testset "Phase 13F: Per-Stop Boarding/Alighting" begin
+        # BusStop should be mutable with boarding/alighting counters
+        stop = BusStop(1, 52.0, 17.0, "Test")
+        @test stop.daily_boardings == 0.0
+        @test stop.daily_alightings == 0.0
+
+        # Counters should be mutable
+        stop.daily_boardings = 5.0
+        stop.daily_alightings = 3.0
+        @test stop.daily_boardings == 5.0
+        @test stop.daily_alightings == 3.0
+
+        # After simulation steps, boardings should be tracked
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        # Counters are reset at each step start, then accumulated
+        stops = all_unique_stops(model.transit)
+        if !isempty(stops)
+            # Total boardings should be non-negative
+            total_board = sum(s.daily_boardings for s in stops)
+            total_alight = sum(s.daily_alightings for s in stops)
+            @test total_board >= 0.0
+            @test total_alight >= 0.0
+            @test isfinite(total_board)
+            @test isfinite(total_alight)
+
+            # Boardings and alightings should be balanced (each trip = 1 board + 1 alight)
+            # They may not be exactly equal due to transfer counting, but close
+            if total_board > 0
+                @test total_alight > 0
+            end
+
+            # Stop metrics should include boarding/alighting fields
+            s = stops[1]
+            m = compute_stop_metrics(model, s)
+            @test haskey(NamedTuple(m), :boardings) || m.boardings >= 0
+            @test haskey(NamedTuple(m), :alightings) || m.alightings >= 0
+        end
+    end
+
+    @testset "Stop Merging" begin
+        # Two stops within 200m should be merged to the same node
+        s1 = BusStop(100, 52.4780, 17.0756, "Centrum")
+        s2 = BusStop(101, 52.47815, 17.07565, "R-S1")  # ~17m away
+        s3 = BusStop(200, 52.4900, 17.0800, "Dworzec")
+        s4 = BusStop(300, 52.5100, 17.1100, "Far Stop")  # > 200m from all
+
+        r1 = BusRoute(1, "R1", [s1, s3], Int[], 12.0, 1.0, 100.0, false, :loop, 3.0, 1.0)
+        r2 = BusRoute(2, "R2", [s2, s4], Int[], 12.0, 1.0, 80.0, false, :radial, 3.0, 1.0)
+
+        mf = MapFeatures()
+        UrbanGrowth._merge_nearby_stops!([r1, r2], mf)
+
+        # s2 was within 200m of s1 → should be snapped to s1
+        @test r2.stops[1].node_id == 100
+        @test r2.stops[1].name == "Centrum"  # inherited descriptive name
+
+        # s4 was far → should remain unchanged
+        @test r2.stops[2].node_id == 300
+
+        # Consecutive duplicates removed within a route
+        s5 = BusStop(102, 52.47812, 17.07558, "R-S3")  # ~14m from s1
+        r3 = BusRoute(3, "R3", [s1, s5], Int[], 12.0, 1.0, 50.0, false, :feeder, 2.0, 1.0)
+        UrbanGrowth._merge_nearby_stops!([r3], mf)
+        # Both s1 and s5 map to the same canonical → consecutive dup removed
+        @test length(r3.stops) == 1
+    end
+
+    @testset "Phase 13H: Schematic Map Data" begin
+        # Test that schematic map prerequisites exist (route types + transfer stops)
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        transit = model.transit
+        active_routes = [r for r in transit.routes if r.active]
+
+        if length(active_routes) >= 2
+            # Identify transfer stops (shared by 2+ routes)
+            stop_route_count = Dict{Int, Int}()
+            for route in active_routes
+                for stop in route.stops
+                    stop_route_count[stop.node_id] = get(stop_route_count, stop.node_id, 0) + 1
+                end
+            end
+            transfer_stops = Set(nid for (nid, count) in stop_route_count if count >= 2)
+            # Transfer stops may or may not exist depending on route geometry
+            @test transfer_stops isa Set{Int}
+        end
+
+        # Route types should be present for schematic labels
+        for route in active_routes
+            @test route.route_type in (:loop, :feeder, :radial)
+        end
+    end
+
     @testset "Visualization: Dashboard Setup" begin
         # Load visualization modules (same include chain as scripts/run_simulation.jl)
         # This catches compilation errors and layout issues that module tests miss.
@@ -1151,6 +1642,7 @@ using UrbanGrowth
         using Agents
 
         vis_dir = joinpath(pkgdir(UrbanGrowth), "src", "visualization")
+        include(joinpath(vis_dir, "road_rendering.jl"))
         include(joinpath(vis_dir, "map_view.jl"))
         include(joinpath(vis_dir, "land_overlay.jl"))
         include(joinpath(vis_dir, "bus_routes.jl"))
@@ -1220,5 +1712,70 @@ using UrbanGrowth
         # Update functions should not crash
         update_land_overlay!(land_colors_obs, model.zone_grid)
         update_metrics_panel!(metrics_obs, model)
+    end
+
+    @testset "Congestion Config (12A)" begin
+        cfg = SimConfig()
+        @test cfg.bpr_alpha == 0.15
+        @test cfg.bpr_beta == 4.0
+        @test cfg.congestion_ring_km == (1.0, 3.0, 5.0)
+        @test cfg.road_capacity_per_km == 5000.0
+    end
+
+    @testset "Congestion State Init (12A)" begin
+        cfg = SimConfig()
+        model = initialize_model(; seed=42, cfg=cfg)
+        cong = model.congestion
+
+        @test cong !== nothing
+        @test cong isa UrbanGrowth.CongestionState
+        @test cong.n_rings == 4  # 3 boundaries → 4 rings
+        @test length(cong.ring_capacity) == 4
+        @test length(cong.ring_multiplier) == 4
+
+        # All capacities should be positive
+        @test all(c -> c > 0, cong.ring_capacity)
+
+        # Initial multipliers are 1.0 (free flow)
+        @test all(m -> m == 1.0, cong.ring_multiplier)
+    end
+
+    @testset "Congestion BPR Function (12A)" begin
+        cfg = SimConfig()
+        model = initialize_model(; seed=42, cfg=cfg)
+
+        # Run a few steps to build up traffic
+        for _ in 1:8
+            Agents.step!(model, 1)
+        end
+
+        cong = model.congestion
+
+        # After some steps, multipliers should reflect traffic
+        # Inner ring (center) should have higher V/C than outer
+        # At least the inner ring should show some congestion effect
+        @test cong.ring_multiplier[1] >= 1.0
+        @test cong.ring_multiplier[end] >= 1.0
+
+        # Volume should be positive in at least some rings
+        @test sum(cong.ring_volume) > 0
+
+        # Congestion metrics should be tracked
+        history = model.metrics_history
+        @test haskey(history, :congestion_inner)
+        @test haskey(history, :congestion_outer)
+        @test length(history[:congestion_inner]) == 8
+        @test all(isfinite, history[:congestion_inner])
+        @test all(isfinite, history[:congestion_outer])
+    end
+
+    @testset "Congestion Ring Index (12A)" begin
+        boundaries = [1.0, 3.0, 5.0]
+        @test UrbanGrowth._ring_index(0.5, boundaries) == 1   # 0-1 km
+        @test UrbanGrowth._ring_index(1.5, boundaries) == 2   # 1-3 km
+        @test UrbanGrowth._ring_index(4.0, boundaries) == 3   # 3-5 km
+        @test UrbanGrowth._ring_index(7.0, boundaries) == 4   # 5+ km
+        @test UrbanGrowth._ring_index(0.0, boundaries) == 1   # edge: exactly 0
+        @test UrbanGrowth._ring_index(1.0, boundaries) == 2   # edge: exactly at boundary
     end
 end

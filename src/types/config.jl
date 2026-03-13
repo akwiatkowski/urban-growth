@@ -90,11 +90,78 @@ Base.@kwdef mutable struct SimConfig
     bus_cost_per_trip_km::Float64 = 15.0  # PLN per trip-km
     max_candidate_routes::Int = 15
 
+    # Peak/off-peak frequency split
+    # Peak = morning (7-9) + evening (16-18) commute hours = 4h total
+    # Off-peak = rest of operating day (6-22 minus peak) = 12h
+    peak_hours::Float64 = 4.0           # total peak hours per day
+    offpeak_hours::Float64 = 12.0       # total off-peak operating hours
+    bus_f_min_peak::Float64 = 1.0       # min trips/hr during peak
+    bus_f_max_peak::Float64 = 6.0       # max trips/hr during peak (every 10 min)
+    bus_f_min_offpeak::Float64 = 0.5    # min trips/hr off-peak
+    bus_f_max_offpeak::Float64 = 3.0    # max trips/hr off-peak
+
+    # Transfer modeling
+    transfer_penalty_min::Float64 = 5.0    # psychological + wait cost per transfer (min)
+    max_transfers::Int = 1                  # max allowed transfers
+    transfer_walk_max_m::Float64 = 200.0   # max walk distance between transfer stops
+
     # School proximity weight (opt-in, default 0 — satisfaction formula unchanged)
     # When enabled (w_school > 0), represents households with children.
-    # School utility: 1 - clamp(d_nearest_school_km / 3.0, 0, 1)
-    # 3 km = maximum acceptable school distance (Polish gmina guidelines)
+    # School utility: 1 - clamp(d_nearest_school_km / school_max_km, 0, 1)
     w_school::Float64 = 0.0
+
+    # ── Agent behavior constants ──────────────────────────────────────────────
+    # Previously hardcoded magic numbers, now configurable for sensitivity analysis.
+
+    # Walking speed: Bohannon (1997) "Comfortable and maximum walking speed of
+    #   adults aged 20-79 years", Age and Ageing 26(1):15-19. Mean 4.5-5.5 km/h.
+    walk_speed_kmh::Float64 = 5.0
+
+    # Bus in-vehicle speed: lower than car due to stops every 500m.
+    # MZK Poznań reports 18-22 km/h average for intra-city, 25-30 km/h suburban.
+    # Source: ZTM Poznań 2023 operational report.
+    bus_ride_speed_kmh::Float64 = 25.0
+
+    # Max acceptable walking commute: ~15 min ≈ 1.25 km.
+    # Source: Daniels & Mulley (2013) "Explaining walking distance to public
+    #   transport", J. Transport & Land Use 6(2):5-20.
+    walk_max_min::Float64 = 15.0
+
+    # Average walk to bus stop (one-way): 300m typical for suburban bus networks.
+    # Source: El-Geneidy et al. (2014) "New evidence on walking distances to
+    #   transit stops", Transportation Research Record 2403(1):70-79.
+    walk_to_stop_km::Float64 = 0.3
+
+    # Bus operating hours: 6:00-22:00 = 16 hours/day.
+    # Standard for Polish gmina bus systems (ZTM/MZK operating hours).
+    bus_operating_hours::Float64 = 16.0
+
+    # Walk to train station: ~1 km at 5 km/h = 12 min.
+    # Captures the typical access time for suburban rail in Poland (PKP/KW stops).
+    walk_to_train_min::Float64 = 12.0
+
+    # Train wait time: half of regional headway (~30 min) = 15 min.
+    # Source: Koleje Wielkopolskie 2024 timetable (Poznań suburban: 2 trains/hr peak).
+    train_wait_min::Float64 = 15.0
+
+    # Max walk distance to qualify for train access.
+    # Source: Cervero (2001) "Walk-and-Ride: Factors Influencing Pedestrian
+    #   Access to Transit", J. Public Transportation 3(4):1-23.
+    train_access_km::Float64 = 1.0
+
+    # Commute misery threshold: satisfaction → 0 when commute ≥ this value.
+    # Source: Stutzer & Frey (2008) "Stress That Doesn't Pay: The Commuting
+    #   Paradox", Scandinavian J. Economics 110(2):339-366. 90 min one-way.
+    commute_misery_min::Float64 = 90.0
+
+    # Maximum acceptable school distance (Polish gmina obligation radius).
+    # Source: Polish Education Law (Prawo oświatowe, Art. 39), gminas must
+    #   provide transport if school > 3 km for grades 1-4.
+    school_max_km::Float64 = 3.0
+
+    # Population growth rate per simulation step (~0.5% per quarter ≈ 2% annual).
+    # Source: GUS data, gmina Pobiedziska grew ~2%/year 2010-2020.
+    growth_rate_per_step::Float64 = 0.005
 
     # External employment centers (populated from YAML external_cities section)
     external_cities::Vector{ExternalCity} = ExternalCity[]
@@ -175,6 +242,35 @@ Base.@kwdef mutable struct SimConfig
     #   Energy Conversion & Management 80:509-524. Confirmed by UTK Poland 2023:
     #   EN76 Impuls ~4 kWh/km ÷ 80 avg passengers
     energy_train::Float64 = 0.05
+
+    # ── Congestion feedback (Phase 12A) ──────────────────────────────────
+    #
+    # BPR (Bureau of Public Roads) volume-delay function:
+    #   t_congested = t_free × (1 + α × (V/C)^β)
+    # Source: Bureau of Public Roads (1964); calibration by Spiess (1990),
+    #   "Conical Volume-Delay Functions", Transportation Science 24(2):153-158.
+    #
+    # Standard BPR parameters: α=0.15, β=4.0.
+    # These match the "soft knee" behavior: travel time increases slowly
+    # until V/C > 0.8, then rises steeply.
+    bpr_alpha::Float64 = 0.15
+    bpr_beta::Float64 = 4.0
+
+    # Ring definitions for aggregated congestion computation.
+    # Each ring covers a distance band from center; capacity is derived
+    # from road network length within the ring.
+    #
+    # Ring boundaries (km from center): [0, 1, 3, 5, ∞)
+    # Represents: center (0-1), inner suburb (1-3), outer suburb (3-5), rural (5+)
+    congestion_ring_km::NTuple{3, Float64} = (1.0, 3.0, 5.0)
+
+    # Base road capacity per km of road (vehicles per day, both directions).
+    # Source: HCM (Highway Capacity Manual, 7th ed., 2022), Table 12-1:
+    #   - Urban collector: ~8,000-15,000 AADT per lane
+    #   - Local street: ~2,000-5,000 AADT
+    #   - Polish small-town average: ~5,000 AADT (GDDKiA GPR 2022)
+    # We use a blended figure per km of road network, not per lane.
+    road_capacity_per_km::Float64 = 5000.0
 end
 
 """

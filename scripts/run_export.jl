@@ -27,6 +27,9 @@ using UrbanGrowth
 const EXPORT_DIR = joinpath(@__DIR__, "..", "src", "export")
 const VIS_DIR = joinpath(@__DIR__, "..", "src", "visualization")
 
+# Road rendering (needs Makie backend for lines!)
+include(joinpath(VIS_DIR, "road_rendering.jl"))
+
 # land_overlay.jl has compute_land_colors() which is backend-agnostic
 # but needs the Makie color types available
 include(joinpath(VIS_DIR, "land_overlay.jl"))
@@ -45,6 +48,7 @@ include(joinpath(EXPORT_DIR, "export_new_maps.jl"))
 include(joinpath(EXPORT_DIR, "export_charts.jl"))
 include(joinpath(EXPORT_DIR, "export_data.jl"))
 include(joinpath(EXPORT_DIR, "export_report.jl"))
+include(joinpath(EXPORT_DIR, "export_schematic.jl"))
 include(joinpath(EXPORT_DIR, "export_all.jl"))
 
 # Parse environment variables
@@ -68,16 +72,38 @@ osm_graph = graph_from_file(osm_path;
     precompute_dijkstra_states = false
 )
 
-# Run simulation with progress logging
+# Run simulation with per-step timing
 @info "Running simulation..." total_steps=steps
+step_times = Float64[]
 for i in 1:steps
+    t0 = time_ns()
     Agents.step!(model, 1)
-    if i % 20 == 0
-        pop = Int(model.metrics_history[:population][end])
-        sat = round(model.metrics_history[:avg_satisfaction][end], digits=3)
-        @info "Step $i/$steps" population=pop satisfaction=sat
+    dt_ms = (time_ns() - t0) / 1e6
+
+    # Agent step time = total - model step phases
+    timings_now = model.step_timings
+    model_ms = sum(values(timings_now))
+    agent_ms = dt_ms - model_ms
+    timings_now[:agents] = agent_ms
+
+    push!(step_times, dt_ms)
+    pop = Int(model.metrics_history[:population][end])
+    sat = round(model.metrics_history[:avg_satisfaction][end], digits=3)
+    is_optim = (i % model.config.bus_reoptimize_interval == 0) ? " [route optimization]" : ""
+
+    # Show per-phase timing breakdown from model step
+    timings = model.step_timings
+    parts = String[]
+    for (k, v) in sort(collect(timings), by=p->-p[2])
+        v > 0.5 && push!(parts, "$(k)=$(round(v, digits=1))ms")
     end
+    breakdown = isempty(parts) ? "" : "  [$(join(parts, ", "))]"
+    @info "Step $i/$steps ($(round(dt_ms, digits=1)) ms$is_optim)$breakdown" population=pop satisfaction=sat
 end
+avg_ms = round(sum(step_times) / length(step_times), digits=1)
+max_ms = round(maximum(step_times), digits=1)
+min_ms = round(minimum(step_times), digits=1)
+@info "Step timing" avg_ms=avg_ms min_ms=min_ms max_ms=max_ms total_s=round(sum(step_times)/1000, digits=1)
 
 # Export everything
 output_dir = export_all(model, osm_graph;

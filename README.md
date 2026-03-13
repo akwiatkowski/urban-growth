@@ -1,80 +1,95 @@
-# UrbanGrowth.jl
+# Urban Growth ABM
 
-Agent-based model of urban growth for Polish towns. Simulates population movement,
-land development, and auto-optimizing bus routes on real OpenStreetMap road network data.
+An agent-based model of urban and suburban growth for small Polish towns, built in Julia. The simulation places residents and businesses on real OpenStreetMap road networks, models commute patterns across five transport modes, auto-optimizes bus routes under a budget constraint, and tracks land use change, sprawl, energy consumption, and resident satisfaction over a 20-year horizon.
 
-## Features
+This is a research and learning project — an exercise in Julia, agent-based modeling, GPU computing, and urban planning economics. It is not production software.
 
-- **Real-world OSM data**: drive/walk networks, building footprints, POIs, geographic features from Overpass API
-- **Rich map rendering**: forests, water bodies, railways, admin boundaries, schools, churches, train stations — 3-layer rendering (background/midground/foreground)
-- **Mixed-use land model**: fractional `LandMix` per grid cell (50m resolution, ~200x200 grid)
-- **5 transport modes**: walk, cycle (e-bike), bus, train (regional rail), car — with mode choice hierarchy
-- **Agent behaviors**: gravity-weighted OD commute, satisfaction-driven relocation, school proximity preference
-- **Bus route optimization**: loop routes on real roads via JuMP/HiGHS MILP, auto-named stops & routes from landmarks
-- **Inter-city commuting**: external employment centers (Poznań, Bydgoszcz, etc.) via regional train connections
-- **Energy & emissions model**: per-mode kWh tracking (scientifically cited), CO₂ equivalent (Polish grid factor)
-- **GPU acceleration**: Metal.jl kernels for land value & development pressure on Apple Silicon
-- **Multi-location**: YAML config files for any Polish town (`config/<location>.yml`)
-- **Interactive dashboard**: GLMakie with land use overlay, geographic features, agent scatter, bus routes, stop inspector
-- **Headless export**: CairoMakie SVG+PNG maps, charts, JSON data, Markdown+PDF report
+## What It Simulates
+
+Each simulation step represents one quarter (3 months). Over 80 steps (20 years), the model evolves:
+
+- **Population dynamics** — residents arrive, relocate based on satisfaction, and choose homes via a gravity model weighted by jobs, distance, and amenities.
+- **Land use transitions** — farmland and vacant land convert to residential/commercial under development pressure (population density, road access, land value). Declining areas can revert to vacancy.
+- **Five transport modes** — walking, cycling (e-bike), bus, regional train, and car. Agents choose the mode with the lowest *generalized cost* (time x value-of-time + monetary cost), calibrated from Polish transport economics data.
+- **Bus route optimization** — a MILP optimizer (JuMP + HiGHS) selects which routes to activate and sets peak/off-peak frequencies under an annual budget constraint. Three route types: radial, loop, and feeder (connecting train stations to nearby settlements).
+- **Inter-city commuting** — residents near train stations can commute to external employment centers (e.g., Pobiedziska residents working in Poznan), with train times from real PKP/Koleje Wielkopolskie timetables.
+- **Energy accounting** — per-mode energy intensity (kWh/passenger-km) from published sources, aggregated into total transport energy and per-capita intensity.
+- **Congestion feedback** — BPR volume-delay functions on ring-based road capacity, so car commute times increase as traffic grows.
+- **Land economics** — land values follow a hedonic model: base price x centrality premium x transit premium x agglomeration factor, with parameters cited from transport economics literature.
+
+## Key Features
+
+- **Real geography** — downloads and caches OSM road networks, buildings, POIs, water bodies, forests, railways, and administrative boundaries via the Overpass API. The 50m grid overlay derives initial land use from actual building footprints and tags.
+- **GPU acceleration** — Metal.jl kernels on Apple Silicon for the two heaviest grid operations (land value stencil and development pressure), with automatic CPU fallback.
+- **Interactive dashboard** — GLMakie window with the OSM map, color-coded land use overlay, agent positions, bus routes with perpendicular offsets on shared segments, clickable bus stops with ridership info, and KPI sidebar with sparklines.
+- **Headless export** — CairoMakie pipeline producing SVG+PNG maps, trend charts, a structured JSON data dump, and a Markdown/PDF report with tables and references to charts.
+- **Network-based walking sheds** — Dijkstra isochrones on the pedestrian graph replace Euclidean circles for bus stop catchment, giving realistic coverage in areas with barriers (rivers, railways).
+- **Transfer modeling** — transit graph enables multi-route journeys with one transfer, making bus competitive for longer trips.
+- **Budget sensitivity** — sweep across budget levels to find the Pareto-optimal transit investment.
+- **Policy comparison** — run two scenarios side-by-side (e.g., low vs high transit budget) and compare trajectories.
 
 ## Available Locations
 
-| Location | Config Key | Coordinates |
-|----------|-----------|-------------|
-| Pobiedziska | `pobiedziska` | 52.4747N, 17.2872E |
-| Strzelno | `strzelno` | 52.6276N, 18.1712E |
-| Wagrowiec | `wagrowiec` | 52.8094N, 17.2025E |
-| Gorowo Ilawieckie | `gorowo-ilawieckie` | 54.2844N, 20.4941E |
+Configuration files live in `config/`. Each YAML specifies coordinates, map area, and external employment centers with train/car travel times:
 
-## Quick Start
+| Location | Config Key | Region |
+|---|---|---|
+| Pobiedziska | `pobiedziska` | Wielkopolska (satellite of Poznan) |
+| Strzelno | `strzelno` | Kujawy |
+| Wagrowiec | `wagrowiec` | Wielkopolska |
+| Gorowo Ilawieckie | `gorowo-ilawieckie` | Warmia |
+| Elk | `elk` | Masuria |
+| Szczecinek | `szczecinek` | West Pomerania |
+| Boguszow-Gorce | `boguszow-gorce` | Lower Silesia |
+| Jasliska | `jasliska` | Podkarpacie (Bieszczady) |
+| Sepolno Krajenskie | `sepolno-krajenskie` | Kujawy-Pomerania |
+| Bystrzyca Klodzka | `bystrzyca-klodzka` | Lower Silesia |
+
+## Running
+
+Requires Julia 1.10+ and [mise](https://mise.jdx.dev/) for version management. First install dependencies:
 
 ```bash
-# Install dependencies
 make deps
+```
 
-# Run interactive dashboard (default: Pobiedziska)
+Then pick a target:
+
+```bash
+# Interactive dashboard (default: Pobiedziska)
 make run
 
-# Run for a different location
+# Interactive dashboard for a specific town
 make strzelno-run
-make wagrowiec-run
-make gorowo-ilawieckie-run
+make elk-run
 
-# Or use LOCATION env var
-LOCATION=strzelno make run
-```
+# Headless 20-step run, print final metrics
+make headless
+LOCATION=wagrowiec make headless
 
-## Export
-
-```bash
-# Export SVG+PNG maps, charts, JSON, and Markdown report
+# Export maps, charts, JSON, and PDF report (80 steps by default)
 make export
-LOCATION=strzelno STEPS=100 SEED=42 BUS_BUDGET=150000 make export
+LOCATION=strzelno STEPS=100 SEED=42 make export
 
 # Per-location shorthand
-make strzelno-export
-make wagrowiec-export
-```
+make gorowo-ilawieckie-export
 
-Output goes to `output/<location_key>/<timestamp>-<step>/` with:
-- SVG + PNG maps: transport, population density, land value, accessibility, stop catchment
-- SVG + PNG charts: population, commute, satisfaction, sprawl, ridership, mode split, land use, energy
-- `simulation_data.json`: structured metrics, transit system, per-stop analysis, ring analysis
-- `report.md` + `report.pdf`: summary tables, energy analysis, CO₂ estimates, linked charts
-
-## Other Commands
-
-```bash
-# Headless 20-step run with KPI printout
-make headless
-make strzelno-headless
-
-# Policy comparison (low vs high transit budget)
+# Policy comparison (low vs high transit budget, side-by-side charts)
 make compare
 
-# Run tests
+# Budget sensitivity sweep (Pareto frontier)
+make sweep
+
+# Run tests (~56k assertions)
 make test
+
+# Format code (JuliaFormatter)
+make format
+make format-check    # CI-friendly: exit 1 if unformatted
+
+# Static analysis (JET.jl — type stability + error detection)
+make lint
+make lint-quick      # type stability only (faster)
 
 # Clean cached data
 make clean
@@ -92,7 +107,7 @@ make clean
      - name: Big City
        population: 500000
        jobs: 250000
-       train_time_min: 30  # null (~) if no train
+       train_time_min: 30  # null (~) if no train connection
        car_time_min: 35
    ```
 
@@ -100,31 +115,118 @@ make clean
 
 The first run downloads and caches OSM data to `data/<key>*.json`.
 
+## Output
+
+Running `make export` produces a timestamped directory under `output/<location>/<timestamp>-<step>/`:
+
+**Maps** (SVG + PNG):
+- Transport network — bus routes, stops with daily passenger counts, classified roads
+- Population density — Gaussian-smoothed heatmap
+- Land value — hedonic model output (PLN/m2, log scale)
+- Transit proximity — distance to nearest bus stop or train station
+- Walking shed / stop catchment — network-based coverage overlaps
+- Functional accessibility, satisfaction, energy intensity raster maps
+- Land use change — what transitioned since step 0
+- Transit network schematic (metro-map style)
+
+**Charts** (SVG + PNG):
+- Population, commute time, satisfaction, sprawl index trends
+- Transit ridership, mode split (5 modes stacked area)
+- Land use composition, energy composition
+- Transit access histogram (population by distance to nearest stop)
+
+**Data**:
+- `simulation_data.json` — full structured dump (metadata, time series, transit system, stop metrics)
+- `report.md` + `report.pdf` — summary with parameter tables, route performance, energy analysis, CO2 estimates
+
 ## Project Structure
 
 ```
-config/             YAML location configs (with external_cities for inter-city commuting)
-src/
-  UrbanGrowth.jl    Main module
-  types/            SimConfig, LandUse/LandMix, Resident/Business, TransitSystem, MapFeatures
-  world/            OSM loading, buildings, POIs, geographic features, zone grid, economics, GPU
-  agents/           Mode choice (walk/cycle/bus/train/car), resident behavior, business behavior
-  transport/        OD matrix, bus route heuristic + MILP optimizer, route analysis
-  simulation/       Collectors (incl. energy tracking), step functions, model initialization
-  visualization/    GLMakie map, geo features renderer, overlays, bus routes, metrics panel
-  export/           CairoMakie SVG+PNG maps, charts (8 types), JSON, Markdown+PDF report
-scripts/
-  run_simulation.jl Interactive dashboard entry point
-  run_export.jl     Headless export entry point
-  run_policy_compare.jl  Budget comparison
-test/
-  runtests.jl       45,900+ assertions
+urban-growth/
+├── config/                    # Per-town YAML configs
+├── scripts/
+│   ├── run_simulation.jl      # Interactive GLMakie dashboard
+│   ├── run_export.jl          # Headless CairoMakie export pipeline
+│   ├── run_policy_compare.jl  # Side-by-side budget comparison
+│   ├── run_budget_sweep.jl    # Budget sensitivity analysis
+│   └── run_jet.jl             # JET.jl static analysis
+├── src/
+│   ├── UrbanGrowth.jl         # Module definition and exports
+│   ├── types/                 # Data structures
+│   │   ├── config.jl          #   SimConfig with cited defaults
+│   │   ├── land.jl            #   LandUse enum, LandMix, LandParcel, ZoneGrid
+│   │   ├── agents.jl          #   Resident, Business (Agents.jl)
+│   │   ├── transport.jl       #   BusStop, BusRoute, TransitSystem
+│   │   └── map_features.jl    #   GeoPolygon, GeoLine, PointFeature, PlaceLabel
+│   ├── world/                 # World building from OSM data
+│   │   ├── osm_loader.jl      #   Download + cache OSM road networks
+│   │   ├── building_loader.jl #   Parse buildings into grid land use fractions
+│   │   ├── osm_poi_loader.jl  #   POIs via Overpass API
+│   │   ├── feature_loader.jl  #   Geographic features (water, forests, railways)
+│   │   ├── zone_grid.jl       #   50m grid overlay
+│   │   ├── spatial_index.jl   #   KDTree for proximity queries
+│   │   ├── economics.jl       #   Hedonic land value model
+│   │   ├── gpu_grid.jl        #   Metal.jl GPU acceleration
+│   │   ├── congestion.jl      #   BPR volume-delay model
+│   │   ├── land_dynamics.jl   #   Land use transitions
+│   │   ├── road_classifier.jl #   Road hierarchy from OSM tags
+│   │   ├── precompute.jl      #   Static spatial fields
+│   │   └── neighborhood.jl    #   Per-step neighborhood statistics
+│   ├── agents/                # Agent behavior
+│   │   ├── decisions.jl       #   Generalized cost mode choice
+│   │   ├── resident.jl        #   Satisfaction, relocation, commute
+│   │   └── business.jl        #   Revenue, hiring
+│   ├── transport/             # Transit system
+│   │   ├── commute.jl         #   OD matrix from commute patterns
+│   │   ├── walking_shed.jl    #   Network-based stop catchments (Dijkstra)
+│   │   ├── bus_heuristic.jl   #   Candidate route generation (loop/feeder/radial)
+│   │   ├── bus_optimizer.jl   #   MILP route selection + frequency optimization
+│   │   ├── route_analysis.jl  #   Segment sharing, offsets, stop metrics
+│   │   └── transit_graph.jl   #   Multi-route journey planning with transfers
+│   ├── simulation/            # Simulation core
+│   │   ├── model_init.jl      #   Full initialization pipeline
+│   │   ├── step_functions.jl  #   Per-step agent and model updates
+│   │   └── collectors.jl      #   Metrics collection (26 tracked quantities)
+│   ├── visualization/         # GLMakie interactive rendering
+│   │   ├── dashboard.jl       #   Main dashboard layout
+│   │   ├── map_view.jl        #   OSM base map
+│   │   ├── land_overlay.jl    #   RGBA land use blending
+│   │   ├── bus_routes.jl      #   Route drawing with offsets
+│   │   ├── geo_features.jl    #   Water/forest/railway rendering
+│   │   ├── road_rendering.jl  #   Classified road network
+│   │   ├── metrics_panel.jl   #   KPI sidebar with sparklines
+│   │   └── stop_inspector.jl  #   Clickable stop info panel
+│   └── export/                # Headless CairoMakie export
+│       ├── export_all.jl      #   Orchestrator
+│       ├── export_maps.jl     #   Transport, population, land value, accessibility
+│       ├── export_new_maps.jl #   Energy, satisfaction, land use change
+│       ├── export_charts.jl   #   9 time-series charts
+│       ├── export_data.jl     #   JSON dump
+│       ├── export_report.jl   #   Markdown + PDF report
+│       ├── export_schematic.jl#   Transit network schematic
+│       ├── base_layer.jl      #   Shared map base layer
+│       └── raster_utils.jl    #   Gaussian smoothing utilities
+├── test/
+│   └── runtests.jl            # ~56,000 assertions
+├── .JuliaFormatter.toml       # Code formatting config
+├── Makefile
+└── Project.toml
 ```
 
 ## Dependencies
 
-Julia 1.10+, key packages: Agents.jl, LightOSM, Graphs.jl, GLMakie, CairoMakie,
-JuMP + HiGHS, Metal.jl, KernelAbstractions, NearestNeighbors, YAML.
+Julia 1.10+. Key packages:
+
+| Package | Purpose |
+|---|---|
+| [Agents.jl](https://github.com/JuliaDynamics/Agents.jl) | Agent-based modeling framework with OSM space |
+| [LightOSM.jl](https://github.com/DeloitteDigitalAPAC/LightOSM.jl) | OpenStreetMap data loading and graph routing |
+| [GLMakie.jl](https://github.com/MakieOrg/Makie.jl) | Interactive dashboard rendering |
+| [CairoMakie.jl](https://github.com/MakieOrg/Makie.jl) | Headless SVG/PNG export |
+| [JuMP.jl](https://github.com/jump-dev/JuMP.jl) + HiGHS | MILP bus route optimization |
+| [Metal.jl](https://github.com/JuliaGPU/Metal.jl) | GPU acceleration on Apple Silicon |
+| [JET.jl](https://github.com/aviatesk/JET.jl) | Static analysis (type stability, error detection) |
+| [JuliaFormatter.jl](https://github.com/domluna/JuliaFormatter.jl) | Code formatting |
 
 For PDF report export: `pandoc` + `typst` (`brew install typst`).
 

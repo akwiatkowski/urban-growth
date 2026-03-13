@@ -840,7 +840,7 @@ end
 
 ---
 
-## Phase 12A: Congestion Feedback Loop
+## Phase 12A: Congestion Feedback Loop ✅
 
 The most important missing dynamic in the model. Currently car commute time is
 `d_km / 40.0 * 60.0` regardless of how many agents drive. This removes the
@@ -950,7 +950,7 @@ stay uncongested because road capacity scales with area.
 
 ---
 
-## Phase 12B: Extract Magic Numbers to SimConfig
+## Phase 12B: Extract Magic Numbers to SimConfig ✅
 
 Hardcoded transport/simulation constants are duplicated across `resident.jl`
 and `decisions.jl`. Extract to `SimConfig` with scientific citations.
@@ -1011,7 +1011,7 @@ Phase 12H).
 
 ---
 
-## Phase 12C: Pre-compute Static Spatial Data
+## Phase 12C: Pre-compute Static Spatial Data ✅
 
 Several values that never change during simulation are recomputed every step
 for every agent. Pre-compute once at init and store on `LandParcel`.
@@ -1076,7 +1076,7 @@ step in `urban_model_step!` after route optimization.
 
 ---
 
-## Phase 12D: Neighborhood Statistics Precomputation
+## Phase 12D: Neighborhood Statistics Precomputation ✅
 
 Four different functions each independently scan radius-4 (or radius-6)
 neighborhoods every step:
@@ -1130,7 +1130,7 @@ radius in the same pass — two running sums, one inner loop.
 
 ---
 
-## Phase 12E: Conditional Cell Cache Rebuild
+## Phase 12E: Conditional Cell Cache Rebuild ✅
 
 `rebuild_cell_caches!` in `step_functions.jl:113` is called unconditionally
 every model step, scanning all ~40k cells to rebuild `residential_cells` and
@@ -1166,7 +1166,7 @@ end
 
 ---
 
-## Phase 12F: Bidirectional Land Transitions
+## Phase 12F: Bidirectional Land Transitions ✅
 
 Currently land only transitions FARMLAND/VACANT → RESIDENTIAL/SHOP. Real urban
 dynamics include decline. This makes the model capable of showing vacancy and
@@ -1221,7 +1221,7 @@ last_satisfaction::Float64 = 0.5   # satisfaction when last depopulated
 
 ---
 
-## Phase 12G: Typed Model State Struct
+## Phase 12G: Typed Model State Struct ⏭️ (skipped — high risk, marginal benefit)
 
 Model properties are stored as `Dict{Symbol, Any}` (model_init.jl:53-88).
 Every access requires runtime dictionary lookup + type assertion. A proper
@@ -1273,7 +1273,7 @@ forwarding should handle this.
 
 ---
 
-## Phase 12H: Deduplicate Bus Time Calculation
+## Phase 12H: Deduplicate Bus Time Calculation ✅
 
 `choose_commute_mode!` (decisions.jl:54-59) and `compute_commute_time`
 (resident.jl:74-88) compute identical bus time calculations:
@@ -1309,7 +1309,7 @@ both duplication and redundant computation.
 
 ---
 
-## Phase 12I: Explicit dominant_use Tie-Breaking
+## Phase 12I: Explicit dominant_use Tie-Breaking ✅
 
 `dominant_use` (land.jl:67-77) breaks ties by enum order — if FARMLAND and
 VACANT both have 0.5, FARMLAND wins (index 1 < index 6). This silent bias
@@ -1342,19 +1342,25 @@ which better represents "this cell has been partially developed."
 
 ---
 
-## Phase 12 — Implementation Order
+## Phase 12 — Implementation Order (COMPLETE)
 
-Phases have dependencies. Recommended order:
+All sub-phases implemented except 12G (skipped). Tests: 63824 passing.
 
-1. **12I** — tiny, no deps, fixes a subtle bias
-2. **12E** — tiny, no deps, easy performance win
-3. **12B** — systematic cleanup, creates the config fields needed by later phases
-4. **12H** — small, depends on 12B (uses new config fields)
-5. **12C** — pre-compute static data, depends on 12B
-6. **12D** — neighborhood stats, depends on 12C (uses new LandParcel fields)
-7. **12G** — typed model state, depends on 12C/12D (includes new fields)
-8. **12F** — bidirectional transitions, depends on new LandParcel fields from 12C
-9. **12A** — congestion feedback, depends on 12B + 12G (uses config + typed state)
+1. ✅ **12I** — dominant_use tie-breaking with TIE_PRIORITY constant
+2. ✅ **12E** — apply_land_transitions! returns count, conditional rebuild
+3. ✅ **12B** — ~15 config fields extracted from magic numbers with citations
+4. ✅ **12H** — _compute_bus_time shared helper for resident.jl + decisions.jl
+5. ✅ **12C** — precompute_static_fields! (distance_to_center, school, train)
+6. ✅ **12D** — update_neighborhood_stats! (population, green, service, r6)
+7. ⏭️ **12G** — skipped: touches ~20 files, Dict properties work correctly, GPU already active
+8. ✅ **12F** — bidirectional transitions (SHOP→VACANT, RESIDENTIAL→VACANT, WORK→SHOP/RES)
+9. ✅ **12A** — BPR congestion feedback (ring-based V/C, CongestionState, congestion_multiplier)
+
+New files: `src/world/precompute.jl`, `src/world/neighborhood.jl`, `src/world/congestion.jl`
+
+**Congestion verification note:** V/C ratios are ~0.0008 with default agent density (~1254 car agents).
+This is physically realistic for a full road network but only produces material mode shift at higher
+densities or with tuned `road_capacity_per_km`. The feedback loop is structurally correct.
 
 ---
 

@@ -30,7 +30,9 @@ Draw geographic features as a cartographic base for data maps.
 `:route` style delegates to the existing `draw_geo_features!()` renderer
 with full colored polygon fills.
 """
-function draw_base_layer!(ax, features::MapFeatures; style::Symbol=:data)
+function draw_base_layer!(ax, features::MapFeatures;
+                          style::Symbol=:data,
+                          road_segments::Vector{RoadSegment}=RoadSegment[])
     if style == :route
         # Full rendering — use existing geo_features renderer
         draw_geo_features!(ax, features; layer=:all)
@@ -43,7 +45,14 @@ function draw_base_layer!(ax, features::MapFeatures; style::Symbol=:data)
     _draw_polygon_outlines!(ax, features)
 
     # 2. Road network + railways (subtle lines)
-    _draw_base_lines!(ax, features)
+    if !isempty(road_segments)
+        # Use classified road segments with subdued styling for data maps
+        _draw_base_roads_classified!(ax, road_segments)
+        # Still draw railways and waterways from features
+        _draw_base_nonroad_lines!(ax, features)
+    else
+        _draw_base_lines!(ax, features)
+    end
 
     # 3. Point markers (landmarks)
     _draw_base_markers!(ax, features)
@@ -85,7 +94,46 @@ function _draw_polygon_outlines!(ax, features::MapFeatures)
     end
 end
 
-# ── Lines (roads, railways, waterways) ────────────────────────────────────────
+# ── Classified roads for data map base (subtle, type-aware) ───────────────────
+
+"""Draw classified road segments with subdued styling for data map backgrounds."""
+function _draw_base_roads_classified!(ax, segments::Vector{RoadSegment})
+    # Sort by priority so important roads draw on top
+    sorted = sort(segments, by = s -> get(UrbanGrowth._ROAD_PRIORITY, s.highway_type, 0))
+    for seg in sorted
+        # Subdued version of the road style (lower alpha, thinner)
+        if seg.highway_type in (:primary, :secondary)
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(0.35, 0.35, 0.35, 0.4), linewidth=1.0)
+        elseif seg.highway_type == :tertiary
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(0.4, 0.4, 0.4, 0.3), linewidth=0.7)
+        elseif seg.highway_type == :residential
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(0.5, 0.5, 0.5, 0.2), linewidth=0.4)
+        end
+        # Skip service/path/unclassified for data maps (too cluttered)
+    end
+end
+
+"""Draw non-road lines (railways, waterways, boundaries) from features."""
+function _draw_base_nonroad_lines!(ax, features::MapFeatures)
+    for line in features.lines
+        length(line.lons) >= 2 || continue
+        if line.feature_type == :railway
+            lines!(ax, line.lons, line.lats;
+                color=RGBAf(0.3, 0.3, 0.3, 0.4), linewidth=1.0, linestyle=:dash)
+        elseif line.feature_type == :waterway
+            lines!(ax, line.lons, line.lats;
+                color=RGBAf(0.2, 0.4, 0.85, 0.4), linewidth=0.8)
+        elseif line.feature_type == :admin_boundary
+            lines!(ax, line.lons, line.lats;
+                color=RGBAf(0.8, 0.2, 0.2, 0.2), linewidth=0.5, linestyle=:dot)
+        end
+    end
+end
+
+# ── Lines (roads, railways, waterways) — legacy unclassified ──────────────────
 
 function _draw_base_lines!(ax, features::MapFeatures)
     for line in features.lines

@@ -57,6 +57,11 @@ function resident_step!(agent::Resident, model)
     agent.satisfaction = compute_satisfaction(model, agent)
     maybe_relocate!(model, agent)
 
+    # Track satisfaction on parcel for decline transitions (Phase 12F)
+    # Exponential moving average: α=0.1 → slow decay, reflects recent history
+    home = model.zone_grid.parcels[agent.home_zone...]
+    home.last_satisfaction = 0.9 * home.last_satisfaction + 0.1 * agent.satisfaction
+
     # Increment years at location (1 step = 0.25 years)
     if model.step_count % 4 == 0
         agent.years_at_location += 1
@@ -89,7 +94,35 @@ function urban_model_step!(model)
     grid = model.zone_grid
     model.step_count += 1
 
+    # ── Timing accumulator (stored in model properties for export scripts) ──
+    timings = model.step_timings
+    empty!(timings)
+    _t0() = time_ns()
+    _dt(t0) = (time_ns() - t0) / 1e6  # milliseconds
+
+    # Pre-compute neighborhood stats (single pass replaces 4+ radius scans)
+    t = _t0()
+    update_neighborhood_stats!(grid)
+    timings[:neighborhood] = _dt(t)
+
+    # Update congestion multipliers (BPR volume-delay, before agent steps)
+    t = _t0()
+    cong = model.congestion
+    if cong !== nothing
+        update_congestion!(cong, model)
+    end
+    timings[:congestion] = _dt(t)
+
+    # Reset per-stop boarding/alighting counters for this step
+    for route in model.transit.routes
+        for stop in route.stops
+            stop.daily_boardings = 0.0
+            stop.daily_alightings = 0.0
+        end
+    end
+
     # Update economics — GPU-accelerated if Metal is available
+    t = _t0()
     gpu = model.gpu_state
     if gpu !== nothing
         try
@@ -107,20 +140,41 @@ function urban_model_step!(model)
         update_land_values!(grid, cfg)
         update_development_pressure!(grid, cfg)
     end
-    apply_land_transitions!(grid, cfg)
+    timings[:economics_gpu] = _dt(t)
 
-    # Rebuild cached cell lists after transitions (only if transitions occurred)
-    rebuild_cell_caches!(model)
+    # Track vacancy for decline transitions (Phase 12F)
+    update_vacancy_tracking!(grid)
+    t = _t0()
+    n_transitions = apply_land_transitions!(grid, cfg)
+    timings[:transitions] = _dt(t)
+
+    # Rebuild cached cell lists only when land actually changed
+    if n_transitions > 0
+        rebuild_cell_caches!(model)
+    end
 
     # Bus route optimization (every bus_reoptimize_interval steps = annually)
     if model.step_count % cfg.bus_reoptimize_interval == 0 && model.step_count > 0
+        t = _t0()
         optimize_routes!(model)
+        timings[:route_optim] = _dt(t)
+
+        t = _t0()
+        # Recompute walking sheds after route changes (stop locations may differ)
+        compute_all_walking_sheds!(model)
+        timings[:walking_sheds] = _dt(t)
+
+        t = _t0()
+        # Rebuild transit graph for transfer-based journey planning
+        model.transit_graph = build_transit_graph(model)
+        timings[:transit_graph] = _dt(t)
     end
 
     # Population growth: add a few new residents per step
-    # ~1-2% annual growth rate for peri-urban area near Poznań
+    # Default ~0.5% per quarter ≈ 2% annual for peri-urban area near Poznań
     # (GUS data: gmina Pobiedziska grew ~2%/year 2010-2020)
-    growth_per_step = max(1, round(Int, nagents(model) * 0.005))
+    t = _t0()
+    growth_per_step = max(1, round(Int, nagents(model) * cfg.growth_rate_per_step))
     rng = abmrng(model)
 
     # Use cached cell lists instead of scanning all 40k cells each iteration
@@ -147,7 +201,10 @@ function urban_model_step!(model)
         compute_commute_distance!(model, agent)
         grid.parcels[home...].population += 1
     end
+    timings[:growth] = _dt(t)
 
     # Collect metrics
+    t = _t0()
     collect_metrics!(model)
+    timings[:metrics] = _dt(t)
 end

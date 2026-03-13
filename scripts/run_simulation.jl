@@ -10,6 +10,7 @@ using GLMakie  # Must be loaded before including visualization modules
 using UrbanGrowth
 
 # Visualization modules (loaded separately to keep core module lightweight)
+include(joinpath(@__DIR__, "..", "src", "visualization", "road_rendering.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "map_view.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "land_overlay.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "bus_routes.jl"))
