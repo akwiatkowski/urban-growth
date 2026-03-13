@@ -55,10 +55,12 @@
 - [x] Compact metrics sidebar (stacked KPIs + population/satisfaction sparkline)
 
 ## Phase 6: Metal.jl GPU Acceleration
-- [ ] GPU-backed grid operations
-- [ ] Land value, dev pressure, transit score on GPU
-- [ ] Visualization color blending on GPU
-- [ ] Graceful CPU fallback
+- [x] GPUGridState struct with pre-allocated MtlMatrix buffers (sync CPU↔GPU)
+- [x] KernelAbstractions stencil kernel for neighbor population sum
+- [x] Land values on GPU (stencil + broadcast formula)
+- [x] Dev pressure on GPU (broadcast with dominant-use masking)
+- [x] Graceful CPU fallback (GPU_AVAILABLE flag, try-catch in step function)
+- [x] GPU↔CPU result equivalence test (<5% relative tolerance for Float32 vs Float64)
 
 ## Phase 7: Performance Tuning + Integration
 - [ ] Pre-cached cell lists

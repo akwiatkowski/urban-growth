@@ -64,9 +64,24 @@ function urban_model_step!(model)
     grid = model.zone_grid
     model.step_count += 1
 
-    # Update economics
-    update_land_values!(grid, cfg)
-    update_development_pressure!(grid, cfg)
+    # Update economics — GPU-accelerated if Metal is available
+    gpu = model.gpu_state
+    if gpu !== nothing
+        try
+            sync_to_gpu!(gpu, grid)
+            gpu_update_land_values!(gpu, cfg)
+            gpu_update_dev_pressure!(gpu, cfg)
+            sync_land_values_to_cpu!(grid, gpu)
+            sync_dev_pressure_to_cpu!(grid, gpu)
+        catch e
+            @warn "GPU step failed, falling back to CPU" exception=e
+            update_land_values!(grid, cfg)
+            update_development_pressure!(grid, cfg)
+        end
+    else
+        update_land_values!(grid, cfg)
+        update_development_pressure!(grid, cfg)
+    end
     apply_land_transitions!(grid, cfg)
 
     # Bus route optimization (every bus_reoptimize_interval steps = annually)

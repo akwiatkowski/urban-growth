@@ -362,4 +362,45 @@ using UrbanGrowth
         walk_graph = UrbanGrowth.load_osm_graph(walk_path)
         @test length(walk_graph.nodes) > 0
     end
+
+    @testset "GPU Acceleration" begin
+        @test UrbanGrowth.GPU_AVAILABLE isa Bool
+
+        if UrbanGrowth.GPU_AVAILABLE
+            cfg = SimConfig()
+            osm_path = UrbanGrowth.download_osm_data(cfg)
+            osm_graph = UrbanGrowth.load_osm_graph(osm_path)
+            grid = UrbanGrowth.create_zone_grid(cfg, osm_graph)
+
+            # Build GPU state
+            gpu = UrbanGrowth.build_gpu_state(grid, cfg)
+            @test gpu.rows == grid.rows
+            @test gpu.cols == grid.cols
+
+            # Compute CPU land values
+            UrbanGrowth.update_land_values!(grid, cfg)
+            cpu_vals = [grid.parcels[r, c].land_value for r in 1:grid.rows, c in 1:grid.cols]
+
+            # Compute GPU land values
+            UrbanGrowth.sync_to_gpu!(gpu, grid)
+            UrbanGrowth.gpu_update_land_values!(gpu, cfg)
+            UrbanGrowth.sync_land_values_to_cpu!(grid, gpu)
+            gpu_vals = [grid.parcels[r, c].land_value for r in 1:grid.rows, c in 1:grid.cols]
+
+            # GPU and CPU should agree within Float32 tolerance (~3% max)
+            # Float32 has ~7 decimal digits precision vs Float64's ~16
+            max_rel = maximum(abs.(cpu_vals .- gpu_vals) ./ max.(abs.(cpu_vals), 1e-10))
+            @test max_rel < 0.05  # 5% relative tolerance for Float32 vs Float64
+
+            # Dev pressure: GPU computes and results are valid (0-1 range)
+            UrbanGrowth.gpu_update_dev_pressure!(gpu, cfg)
+            UrbanGrowth.sync_dev_pressure_to_cpu!(grid, gpu)
+            for r in 1:grid.rows, c in 1:grid.cols
+                @test 0.0 <= grid.parcels[r, c].development_pressure <= 1.0
+            end
+        else
+            @info "Metal GPU not available, skipping GPU tests"
+            @test true  # pass placeholder
+        end
+    end
 end

@@ -54,6 +54,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
             :osm_graph_drive => osm_graph_drive,
             :osm_graph_walk => osm_graph_walk,
             :spatial_index => nothing,      # set after grid creation
+            :gpu_state => nothing,         # set if Metal GPU available
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -75,6 +76,17 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
     spatial_idx = build_spatial_index(grid, osm_graph_drive)
     model.spatial_index = spatial_idx
 
+    # Initialize Metal GPU acceleration if available
+    if GPU_AVAILABLE
+        try
+            gpu = build_gpu_state(grid, cfg)
+            model.gpu_state = gpu
+            @info "GPU acceleration enabled (Metal)" grid_size=(grid.rows, grid.cols)
+        catch e
+            @warn "GPU init failed, using CPU" exception=e
+        end
+    end
+
     # When using buildings: override agent counts from building-derived population
     if cfg.use_osm_buildings
         total_pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)
@@ -88,8 +100,19 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
         @info "Agent counts from buildings" total_pop total_jobs residents=cfg.initial_residents businesses=cfg.initial_businesses
     end
 
-    # Initialize land values
-    update_land_values!(grid, cfg)
+    # Initialize land values (GPU path if available)
+    if model.gpu_state !== nothing
+        try
+            sync_to_gpu!(model.gpu_state, grid)
+            gpu_update_land_values!(model.gpu_state, cfg)
+            sync_land_values_to_cpu!(grid, model.gpu_state)
+        catch e
+            @warn "GPU init land values failed, using CPU" exception=e
+            update_land_values!(grid, cfg)
+        end
+    else
+        update_land_values!(grid, cfg)
+    end
 
     # Place resident agents (gravity-weighted OD)
     place_residents!(model, cfg, rng)

@@ -12,6 +12,8 @@ using Random
 using Statistics
 using LinearAlgebra
 using SparseArrays
+using Metal
+using KernelAbstractions
 
 # Types (loaded first, no internal deps)
 include("types/config.jl")
@@ -27,6 +29,7 @@ include("world/zone_grid.jl")
 include("world/spatial_index.jl")
 include("world/economics.jl")
 include("world/land_dynamics.jl")
+include("world/gpu_grid.jl")
 
 # Agent behaviors (depends on types + world)
 include("agents/decisions.jl")
