@@ -40,6 +40,12 @@ Categories fetched:
 - Industrial zones (ways): landuse=industrial
 - Cemeteries (ways): landuse=cemetery
 - Bus stops (nodes): highway=bus_stop
+- Sports facilities (nodes+ways): leisure=sports_centre/stadium/pitch
+- Supermarkets (nodes+ways): shop=supermarket
+- Named parks (ways+relations): leisure=park with name
+- Pedestrian zones (ways): highway=pedestrian
+- Town squares (ways): place=square
+- Playgrounds (ways): leisure=playground
 """
 function build_features_query(min_lat::Float64, max_lat::Float64,
                                min_lon::Float64, max_lon::Float64)
@@ -82,6 +88,19 @@ function build_features_query(min_lat::Float64, max_lat::Float64,
       way["landuse"="cemetery"]($(bbox));
 
       node["highway"="bus_stop"]($(bbox));
+
+      node["leisure"~"^(sports_centre|stadium)\$"]($(bbox));
+      way["leisure"~"^(sports_centre|stadium|pitch)\$"]($(bbox));
+
+      node["shop"="supermarket"]($(bbox));
+      way["shop"="supermarket"]($(bbox));
+
+      way["leisure"="park"]["name"]($(bbox));
+      relation["leisure"="park"]["name"]($(bbox));
+
+      way["highway"="pedestrian"]($(bbox));
+      way["place"="square"]($(bbox));
+      way["leisure"="playground"]($(bbox));
     );
     out geom;
     """
@@ -211,6 +230,20 @@ function _parse_node_feature!(places, points, el, tags)
         push!(points, PointFeature(lat, lon, name, :bus_stop))
         return
     end
+
+    # Sports facilities
+    leisure = get(tags, "leisure", "")
+    if leisure in ("sports_centre", "stadium")
+        push!(points, PointFeature(lat, lon, name, :sports))
+        return
+    end
+
+    # Supermarkets
+    shop = get(tags, "shop", "")
+    if shop == "supermarket"
+        push!(points, PointFeature(lat, lon, name, :supermarket))
+        return
+    end
 end
 
 # ── Way parsing ──────────────────────────────────────────────────────────────
@@ -252,6 +285,37 @@ function _way_centroid(lats::Vector{Float64}, lons::Vector{Float64})
     return (sum(lats) / length(lats), sum(lons) / length(lons))
 end
 
+"""
+    _validate_polygon!(lats, lons) -> Bool
+
+Validate and fix polygon coordinates:
+- Deduplicate consecutive identical vertices
+- Close unclosed polygons (first ≠ last vertex)
+- Return false if polygon has < 3 unique vertices (degenerate)
+"""
+function _validate_polygon!(lats::Vector{Float64}, lons::Vector{Float64})
+    # Deduplicate consecutive identical vertices
+    i = 2
+    while i <= length(lats)
+        if lats[i] == lats[i-1] && lons[i] == lons[i-1]
+            deleteat!(lats, i)
+            deleteat!(lons, i)
+        else
+            i += 1
+        end
+    end
+
+    length(lats) < 3 && return false
+
+    # Close unclosed polygon (first ≠ last vertex)
+    if lats[1] != lats[end] || lons[1] != lons[end]
+        push!(lats, lats[1])
+        push!(lons, lons[1])
+    end
+
+    return true
+end
+
 """Parse a way element into GeoPolygon, GeoLine, or PointFeature."""
 function _parse_way_feature!(polygons, lines, points, el, tags)
     lats, lons = _extract_way_coords(el)
@@ -261,6 +325,7 @@ function _parse_way_feature!(polygons, lines, points, el, tags)
     # Water polygon (natural=water)
     natural = get(tags, "natural", "")
     if natural == "water"
+        _validate_polygon!(lats, lons) || return
         push!(polygons, GeoPolygon(lats, lons, :water, name))
         return
     end
@@ -268,18 +333,21 @@ function _parse_way_feature!(polygons, lines, points, el, tags)
     # Forest polygon (landuse=forest or natural=wood)
     landuse = get(tags, "landuse", "")
     if landuse == "forest" || natural == "wood"
+        _validate_polygon!(lats, lons) || return
         push!(polygons, GeoPolygon(lats, lons, :forest, name))
         return
     end
 
     # Industrial zone polygon
     if landuse == "industrial"
+        _validate_polygon!(lats, lons) || return
         push!(polygons, GeoPolygon(lats, lons, :industrial, name))
         return
     end
 
     # Cemetery polygon
     if landuse == "cemetery"
+        _validate_polygon!(lats, lons) || return
         push!(polygons, GeoPolygon(lats, lons, :cemetery, name))
         return
     end
@@ -305,6 +373,12 @@ function _parse_way_feature!(polygons, lines, points, el, tags)
         return
     end
 
+    # Pedestrian zones
+    if highway == "pedestrian"
+        push!(lines, GeoLine(lats, lons, :pedestrian, name))
+        return
+    end
+
     # Area amenities (school, kindergarten, church, hospital as ways)
     amenity = get(tags, "amenity", "")
     if amenity in ("school", "kindergarten", "place_of_worship", "hospital", "clinic", "doctors")
@@ -320,6 +394,46 @@ function _parse_way_feature!(polygons, lines, points, el, tags)
             :hospital
         end
         push!(points, PointFeature(clat, clon, name, ftype))
+        return
+    end
+
+    # Sports facilities as ways → centroid PointFeature or polygon
+    leisure = get(tags, "leisure", "")
+    if leisure in ("sports_centre", "stadium", "pitch")
+        clat, clon = _way_centroid(lats, lons)
+        (clat == 0.0 && clon == 0.0) && return
+        push!(points, PointFeature(clat, clon, name, :sports))
+        return
+    end
+
+    # Named parks → polygon with boundaries
+    if leisure == "park" && !isempty(name)
+        _validate_polygon!(lats, lons) || return
+        push!(polygons, GeoPolygon(lats, lons, :park, name))
+        return
+    end
+
+    # Playgrounds → polygon (stored subtly)
+    if leisure == "playground"
+        _validate_polygon!(lats, lons) || return
+        push!(polygons, GeoPolygon(lats, lons, :playground, name))
+        return
+    end
+
+    # Supermarkets as ways → centroid PointFeature
+    shop = get(tags, "shop", "")
+    if shop == "supermarket"
+        clat, clon = _way_centroid(lats, lons)
+        (clat == 0.0 && clon == 0.0) && return
+        push!(points, PointFeature(clat, clon, name, :supermarket))
+        return
+    end
+
+    # Town squares → polygon
+    place = get(tags, "place", "")
+    if place == "square"
+        _validate_polygon!(lats, lons) || return
+        push!(polygons, GeoPolygon(lats, lons, :square, name))
         return
     end
 end
@@ -348,7 +462,7 @@ function _parse_relation_feature!(polygons, lines, el, tags)
 
             lats = Float64[Float64(get(v, "lat", 0.0)) for v in geom]
             lons = Float64[Float64(get(v, "lon", 0.0)) for v in geom]
-            length(lats) >= 3 || continue
+            _validate_polygon!(lats, lons) || continue
 
             push!(polygons, GeoPolygon(lats, lons, ftype, name))
         end
@@ -368,6 +482,24 @@ function _parse_relation_feature!(polygons, lines, el, tags)
             length(lats) >= 2 || continue
 
             push!(lines, GeoLine(lats, lons, :admin_boundary, name))
+        end
+        return
+    end
+
+    # Named park relations → extract outer members as polygons
+    leisure = get(tags, "leisure", "")
+    if leisure == "park" && !isempty(name)
+        for member in members
+            role = get(member, "role", "")
+            (role == "outer" || role == "") || continue
+            geom = get(member, "geometry", nothing)
+            (geom === nothing || isempty(geom)) && continue
+
+            lats = Float64[Float64(get(v, "lat", 0.0)) for v in geom]
+            lons = Float64[Float64(get(v, "lon", 0.0)) for v in geom]
+            _validate_polygon!(lats, lons) || continue
+
+            push!(polygons, GeoPolygon(lats, lons, :park, name))
         end
         return
     end

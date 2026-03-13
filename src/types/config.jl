@@ -99,6 +99,50 @@ Base.@kwdef mutable struct SimConfig
     # External employment centers (populated from YAML external_cities section)
     external_cities::Vector{ExternalCity} = ExternalCity[]
 
+    # Generalized cost mode choice parameters
+    #
+    # Mode choice uses generalized cost: GC = VOT × time + monetary_cost
+    # Agent chooses mode with lowest GC (subject to feasibility constraints).
+    #
+    # VOT (value of travel time): PLN per minute
+    # Source: Kłos-Adamkiewicz (2021) "Generalized Cost of Daily Trips on the Example
+    #   of Public Transport and Private Car Selection", Springer.
+    #   Polish Ministry of Infrastructure 2018: 34.38 PLN/hr for work travel time.
+    vot_pln_per_min::Float64 = 0.57    # 34.38 PLN/hr ÷ 60
+    #
+    # In-vehicle time multiplier for transit (bus/train) passengers.
+    # Transit time perceived as fraction of car driving time because passengers can
+    # read, use phone, rest instead of actively driving.
+    # Source: Litman (2023) "Travel Time Costs", Victoria Transport Policy Institute:
+    #   car driver VOT 25-50% of wage, transit passenger 20-35% → ratio ~0.8-0.9
+    # Also: Wardman et al. (2016) "Valuation of travel time savings",
+    #   Journal of Transport Economics & Policy 50(1): bus IVT valued at 80-90% of car
+    ivt_multiplier_transit::Float64 = 0.85
+    #
+    # Car costs: effective speed + parking time + monetary cost per km
+    # Speed: GDDKiA 2022, average Polish urban speed 25-35 km/h including stops
+    # Parking: NCHRP Report 684, 3-10 min depending on density
+    # Cost/km: fuel 0.50 + depreciation 0.30 + insurance 0.15 + maintenance 0.10 + parking 0.10
+    #   Source: "Costs of Owning a Car in Poland" 2024 (~1 PLN/km baseline,
+    #   +15% for 2024 insurance increases per WBJ)
+    car_speed_kmh::Float64 = 30.0      # effective door-to-door urban speed
+    car_parking_min::Float64 = 5.0     # finding parking + walking from parking lot
+    car_cost_per_km::Float64 = 1.15    # PLN per km (round-trip uses d_km × 2)
+    #
+    # Bus costs: monthly pass amortized per trip
+    # Source: Statista/GUS: Polish monthly bus pass 90-130 PLN. Small-town ~100 PLN.
+    #   100 PLN ÷ 40 trips/month (20 workdays × 2) = 2.50 PLN/trip
+    bus_cost_per_trip::Float64 = 2.50
+    #
+    # Train costs: regional rail ticket
+    # Source: Koleje Wielkopolskie 2024 tariff: Pobiedziska→Poznań ~8.50 PLN
+    #   Monthly pass ~320 PLN ÷ 40 trips = 8.00 PLN/trip
+    train_cost_per_trip::Float64 = 8.00
+    #
+    # Cycle costs: e-bike electricity only
+    # ~0.5 kWh/100km × 1.0 PLN/kWh + battery wear ≈ 0.02 PLN/km
+    cycle_cost_per_km::Float64 = 0.02
+
     # Cycling
     # E-bike default: Poland's e-bike adoption growing fast (GUS 2023: 12% of new bike sales).
     # For forward-looking sustainability model, e-bike represents realistic cycling ceiling.

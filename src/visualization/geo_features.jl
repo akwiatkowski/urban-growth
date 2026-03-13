@@ -82,8 +82,14 @@ function _draw_background!(ax, features::MapFeatures)
 
         # Convert to Point2f for Makie's poly!
         # poly! expects Vector{Point2f} for a single polygon
+        # try-catch: some OSM polygons are self-intersecting or degenerate,
+        # causing CairoMakie's triangulation to fail
         pts = [Point2f(poly.lons[i], poly.lats[i]) for i in eachindex(poly.lons)]
-        poly!(ax, pts; color=color, strokewidth=0)
+        try
+            poly!(ax, pts; color=color, strokewidth=0)
+        catch
+            # Skip malformed polygons silently
+        end
     end
 end
 

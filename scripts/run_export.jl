@@ -33,8 +33,15 @@ include(joinpath(VIS_DIR, "land_overlay.jl"))
 include(joinpath(VIS_DIR, "bus_routes.jl"))
 include(joinpath(VIS_DIR, "geo_features.jl"))
 
+# Base layer for data maps (must be included before export_maps.jl)
+include(joinpath(EXPORT_DIR, "base_layer.jl"))
+
+# Raster utilities: Gaussian smoothing, data matrix builder, PNG-only save
+include(joinpath(EXPORT_DIR, "raster_utils.jl"))
+
 # Export modules
 include(joinpath(EXPORT_DIR, "export_maps.jl"))
+include(joinpath(EXPORT_DIR, "export_new_maps.jl"))
 include(joinpath(EXPORT_DIR, "export_charts.jl"))
 include(joinpath(EXPORT_DIR, "export_data.jl"))
 include(joinpath(EXPORT_DIR, "export_report.jl"))

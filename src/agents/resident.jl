@@ -66,8 +66,8 @@ function compute_commute_time(model, agent::Resident)
         end
         return walk_time + wait_time + ride_time
     elseif agent.commute_mode == :car
-        # 40 km/h average in mixed urban/rural
-        return (d_km / 40.0) * 60.0
+        # Effective urban speed from config (default 30 km/h) + parking time
+        return (d_km / model.config.car_speed_kmh) * 60.0 + model.config.car_parking_min
     elseif agent.commute_mode == :cycle
         # E-bike speed from config (default 15 km/h, urban with stops)
         return (d_km / model.config.cycle_speed_kmh) * 60.0

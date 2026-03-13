@@ -60,6 +60,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :spatial_index => nothing,      # set after grid creation
             :gpu_state => nothing,         # set if Metal GPU available
             :map_features => MapFeatures(),   # geographic features (water, forests, railways, etc.)
+            :initial_land_mixes => nothing,  # snapshot at t=0 for land use change map
             :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
             :work_cells => Tuple{Int,Int}[],         # cached, rebuilt on transitions
             :metrics_history => Dict{Symbol, Vector{Float64}}(
@@ -96,6 +97,13 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     # Create zone grid (building data + POIs loaded inside)
     grid = create_zone_grid(cfg, osm_graph_drive)
     model.zone_grid = grid
+
+    # Snapshot initial land mix state for land use change tracking
+    initial_mixes = Matrix{LandMix}(undef, grid.rows, grid.cols)
+    for r in 1:grid.rows, c in 1:grid.cols
+        initial_mixes[r, c] = grid.parcels[r, c].land_mix
+    end
+    model.initial_land_mixes = initial_mixes
 
     # Build spatial index for proximity queries
     spatial_idx = build_spatial_index(grid, osm_graph_drive)

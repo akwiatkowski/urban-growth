@@ -351,6 +351,20 @@ using UrbanGrowth
         @test length(points) == 3
         @test points[3].feature_type == :bus_stop
 
+        # Sports centre node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.4, "lon" => 17.4),
+            Dict("leisure" => "sports_centre", "name" => "Hala"))
+        @test length(points) == 4
+        @test points[4].feature_type == :sports
+
+        # Supermarket node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.5, "lon" => 17.5),
+            Dict("shop" => "supermarket", "name" => "Biedronka"))
+        @test length(points) == 5
+        @test points[5].feature_type == :supermarket
+
         # Invalid coordinates → skip
         UrbanGrowth._parse_node_feature!(places, points,
             Dict("lat" => 0.0, "lon" => 0.0),
@@ -398,6 +412,35 @@ using UrbanGrowth
         @test points[1].name == "Szkoła"
         # Centroid should be mean of coords
         @test points[1].lat ≈ (52.0 + 52.1 + 52.1) / 3.0
+
+        # Sports pitch way → centroid PointFeature
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("leisure" => "pitch", "name" => "Boisko"))
+        @test length(points) == 2
+        @test points[2].feature_type == :sports
+
+        # Named park way → polygon
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("leisure" => "park", "name" => "Park Miejski"))
+        @test length(polygons) == 3
+        @test polygons[3].feature_type == :park
+        @test polygons[3].name == "Park Miejski"
+
+        # Supermarket way → centroid PointFeature
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("shop" => "supermarket", "name" => "Lidl"))
+        @test length(points) == 3
+        @test points[3].feature_type == :supermarket
+
+        # Pedestrian way → line
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => rail_geom),
+            Dict("highway" => "pedestrian", "name" => "Deptak"))
+        @test length(lines) == 2
+        @test lines[2].feature_type == :pedestrian
     end
 
     @testset "Feature Loader: Way Coord Extraction" begin
@@ -415,6 +458,119 @@ using UrbanGrowth
         lats, lons = UrbanGrowth._extract_way_coords(Dict{String,Any}())
         @test isempty(lats)
         @test isempty(lons)
+    end
+
+    @testset "Polygon Validation" begin
+        # Valid polygon — gets closed
+        lats = [52.0, 52.1, 52.1]
+        lons = [17.0, 17.0, 17.1]
+        @test UrbanGrowth._validate_polygon!(lats, lons) == true
+        @test lats[end] == lats[1]  # closed
+        @test lons[end] == lons[1]
+
+        # Already closed polygon — stays as-is
+        lats2 = [52.0, 52.1, 52.1, 52.0]
+        lons2 = [17.0, 17.0, 17.1, 17.0]
+        @test UrbanGrowth._validate_polygon!(lats2, lons2) == true
+        @test length(lats2) == 4
+
+        # Degenerate polygon (< 3 unique vertices)
+        lats3 = [52.0, 52.1]
+        lons3 = [17.0, 17.0]
+        @test UrbanGrowth._validate_polygon!(lats3, lons3) == false
+
+        # Consecutive duplicate vertices — deduplicated
+        lats4 = [52.0, 52.0, 52.1, 52.1, 52.1, 52.2]
+        lons4 = [17.0, 17.0, 17.0, 17.0, 17.0, 17.1]
+        @test UrbanGrowth._validate_polygon!(lats4, lons4) == true
+        @test length(lats4) == 4  # 3 unique + closing vertex
+    end
+
+    @testset "Raster Utils: Gaussian Smoothing" begin
+        # Include raster_utils.jl — pure math, no Makie dependency at call time
+        include(joinpath(pkgdir(UrbanGrowth), "src", "export", "raster_utils.jl"))
+
+        # Identity: σ ≤ 0 returns copy unchanged
+        mat = [1.0 2.0; 3.0 4.0]
+        result = gaussian_smooth(mat, 0.0)
+        @test result == mat
+        @test result !== mat  # copy, not same reference
+
+        # Conservation: sum is preserved (kernel normalized to 1)
+        mat5 = rand(20, 20)
+        original_sum = sum(mat5)
+        smoothed = gaussian_smooth(mat5, 2.0)
+        # Sum should be approximately preserved (edge normalization introduces
+        # tiny differences but total mass is conserved within ~1%)
+        @test isapprox(sum(smoothed), original_sum, rtol=0.02)
+
+        # Uniform matrix: smoothing a constant gives the same constant
+        uniform = fill(5.0, 15, 15)
+        smoothed_uniform = gaussian_smooth(uniform, 3.0)
+        @test all(x -> isapprox(x, 5.0, atol=1e-10), smoothed_uniform)
+
+        # Peak reduction: smoothing reduces the max of a peaked matrix
+        peaked = zeros(21, 21)
+        peaked[11, 11] = 100.0  # single spike in center
+        smoothed_peak = gaussian_smooth(peaked, 2.0)
+        @test smoothed_peak[11, 11] < 100.0  # peak reduced
+        @test smoothed_peak[11, 11] > 0.0    # but still positive
+        @test smoothed_peak[10, 11] > 0.0    # neighbors got some mass
+
+        # Symmetry: Gaussian is radially symmetric
+        @test isapprox(smoothed_peak[10, 11], smoothed_peak[12, 11], rtol=1e-10)
+        @test isapprox(smoothed_peak[11, 10], smoothed_peak[11, 12], rtol=1e-10)
+        @test isapprox(smoothed_peak[10, 10], smoothed_peak[12, 12], rtol=1e-10)
+
+        # Edge handling: corner spike should not crash or produce NaN
+        corner = zeros(10, 10)
+        corner[1, 1] = 50.0
+        smoothed_corner = gaussian_smooth(corner, 2.0)
+        @test !any(isnan, smoothed_corner)
+        @test smoothed_corner[1, 1] > 0.0
+        @test smoothed_corner[1, 1] < 50.0  # peak reduced even at corner
+    end
+
+    @testset "Raster Utils: build_data_matrix" begin
+        # Test with a real grid from the model
+        cfg = SimConfig()
+        cfg.total_steps = 1
+        model = initialize_model(; seed=42, cfg=cfg)
+        grid = model.zone_grid
+
+        # Build population matrix without smoothing
+        pop_mat = build_data_matrix(grid, p -> Float64(p.population))
+        @test size(pop_mat) == (grid.cols, grid.rows)
+        @test eltype(pop_mat) == Float64
+
+        # Build with smoothing
+        pop_smooth = build_data_matrix(grid, p -> Float64(p.population); smooth_σ=2.0)
+        @test size(pop_smooth) == (grid.cols, grid.rows)
+
+        # Smoothed matrix should have lower max (peaks reduced)
+        @test maximum(pop_smooth) <= maximum(pop_mat)
+
+        # Land value matrix
+        val_mat = build_data_matrix(grid, p -> p.land_value)
+        @test size(val_mat) == (grid.cols, grid.rows)
+        @test all(x -> x >= 0, val_mat)
+    end
+
+    @testset "Model: initial_land_mixes stored" begin
+        cfg = SimConfig()
+        cfg.total_steps = 1
+        model = initialize_model(; seed=42, cfg=cfg)
+        grid = model.zone_grid
+
+        # initial_land_mixes should be a Matrix{LandMix} matching grid dimensions
+        @test model.initial_land_mixes !== nothing
+        @test size(model.initial_land_mixes) == (grid.rows, grid.cols)
+        @test model.initial_land_mixes isa Matrix{LandMix}
+
+        # At step 0, initial should match current state
+        for r in 1:min(5, grid.rows), c in 1:min(5, grid.cols)
+            @test model.initial_land_mixes[r, c] == grid.parcels[r, c].land_mix
+        end
     end
 
     @testset "Feature Loader: Download + Cache" begin
@@ -737,6 +893,28 @@ using UrbanGrowth
         # At least some cyclists should exist (cycle_preference=0.3 default)
         total_cyclists = sum(history[:mode_cycle])
         @test total_cyclists > 0
+    end
+
+    @testset "Generalized Cost Mode Choice" begin
+        cfg = SimConfig()
+
+        # Verify generalized cost parameters exist
+        @test cfg.vot_pln_per_min > 0.0
+        @test cfg.ivt_multiplier_transit > 0.0
+        @test cfg.ivt_multiplier_transit < 1.0  # transit time discounted
+        @test cfg.car_cost_per_km > 0.0
+        @test cfg.bus_cost_per_trip > 0.0
+        @test cfg.train_cost_per_trip > 0.0
+        @test cfg.car_parking_min > 0.0
+
+        # Bus should be cheaper in monetary cost than car for medium distances
+        d_km = 5.0
+        car_money = cfg.car_cost_per_km * d_km * 2.0  # round trip
+        bus_money = cfg.bus_cost_per_trip
+        @test bus_money < car_money  # bus ~2.50 vs car ~11.50 PLN
+
+        # Car speed should be realistic urban (< 40 km/h)
+        @test cfg.car_speed_kmh <= 35.0
     end
 
     @testset "Energy Tracking" begin

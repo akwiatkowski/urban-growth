@@ -9,8 +9,8 @@ using Dates
 
 Run all exports:
 1. Create timestamped output directory
-2. SVG maps (transport, population, land value, accessibility, catchment)
-3. SVG charts (population, commute, satisfaction, sprawl, ridership, mode split, land use)
+2. Maps: transport (SVG+PNG), data maps (PNG-only)
+3. Charts (SVG+PNG)
 4. JSON data file
 5. Markdown report (+ PDF if pandoc+typst available)
 
@@ -26,12 +26,20 @@ function export_all(model, osm_graph; base_dir::String="output")
 
     @info "Exporting simulation results" output_dir=output_dir step=step
 
-    # Maps
+    # Maps — existing (reworked with Gaussian smoothing + base layer)
     export_transport_map(model, output_dir; osm_graph=osm_graph)
     export_population_map(model, output_dir)
     export_land_value_map(model, output_dir)
-    export_accessibility_map(model, output_dir)
+    export_transit_proximity_map(model, output_dir)
+    export_functional_accessibility_map(model, output_dir)
     export_stop_catchment_map(model, output_dir)
+
+    # Maps — new (Phase 11E)
+    export_transit_comparison_map(model, output_dir)
+    export_commute_flow_map(model, output_dir)
+    export_land_use_change_map(model, output_dir)
+    export_energy_intensity_map(model, output_dir)
+    export_satisfaction_map(model, output_dir)
 
     # Charts
     export_charts(model, output_dir)
