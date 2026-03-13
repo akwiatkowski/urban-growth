@@ -20,13 +20,6 @@ function create_map_figure(model)
 
     fig = Figure(size = (1600, 1000), fontsize = 14)
 
-    # Column widths: 85% map, 15% sidebar
-    colsize!(fig.layout, 1, Relative(0.85))
-    colsize!(fig.layout, 2, Relative(0.15))
-
-    # Row heights: map takes all space except fixed control bar
-    rowsize!(fig.layout, 2, Fixed(45))
-
     # Main map axis — occupies most of the figure
     ax = Axis(fig[1, 1],
         title = "Pobiedziska Urban Growth",
