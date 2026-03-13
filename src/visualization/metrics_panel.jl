@@ -11,10 +11,11 @@ using GLMakie
 using UrbanGrowth
 
 """
-    setup_metrics_panel!(fig, model) -> Dict{Symbol, Observable}
+    setup_metrics_panel!(fig, model) -> (Dict{Symbol, Observable}, GridLayout)
 
 Create the compact sidebar metrics panel at `fig[1, 2]`.
-Returns a dict of Observables for dynamic updates.
+Returns a dict of Observables for dynamic updates and the sidebar GridLayout
+(so other panels like stop inspector can be added to it).
 """
 function setup_metrics_panel!(fig, model)
     obs = Dict{Symbol, Any}()
@@ -62,7 +63,7 @@ function setup_metrics_panel!(fig, model)
     lines!(ax_spark, obs[:sat_line], color = :purple, linewidth = 1.5, label = "Sat×k")
     axislegend(ax_spark, position = :lt, framevisible = false, labelsize = 9, patchsize = (12, 8))
 
-    return obs
+    return obs, sidebar
 end
 
 """

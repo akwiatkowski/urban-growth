@@ -67,3 +67,40 @@
 - [x] Shortest path cache (cached_commute_km on Resident, recomputed only on relocation)
 - [x] Integration test: headless 20-step run, metrics validation, bus route connectivity
 - [x] All 45k+ tests pass, 20-step run completes in ~32s
+
+## Phase 8A: Route Offsets + Stop Metrics + Mode Split
+- [x] `src/transport/route_analysis.jl`: build_segment_sharing, compute_offset_routes, compute_stop_metrics, all_unique_stops
+- [x] Mode split tracking (mode_car, mode_bus, mode_walk) in collectors.jl
+- [x] New metrics_history keys in model_init.jl
+- [x] Exports in UrbanGrowth.jl
+
+## Phase 8B: Dashboard Enhancements
+- [x] `src/visualization/stop_inspector.jl`: click handler + info panel
+- [x] Bus routes drawn with perpendicular offsets on shared segments
+- [x] "Run 100" button with re-entrancy guard
+- [x] Stop info panel in sidebar row 4
+- [x] Backend-agnostic vis files (land_overlay, bus_routes) for CairoMakie compatibility
+
+## Phase 8C: CairoMakie Export — SVG Maps & Charts
+- [x] CairoMakie 0.15 added to Project.toml (compatible with GLMakie 0.13/Makie 0.24)
+- [x] `src/export/export_maps.jl`: transport, population, land_value, accessibility, stop_catchment SVGs
+- [x] `src/export/export_charts.jl`: population, commute, satisfaction, sprawl, ridership, mode_split, land_use SVGs
+
+## Phase 8D: JSON & Markdown Report
+- [x] `src/export/export_data.jl`: full structured JSON with metadata, metrics, transit, stops, rings
+- [x] `src/export/export_report.jl`: markdown report with tables, chart references, PDF via pandoc+typst
+- [x] `src/export/export_all.jl`: orchestrator creating timestamped output dir
+
+## Phase 8E: Headless Export Script + Makefile
+- [x] `scripts/run_export.jl`: CairoMakie headless, ENV vars (STEPS, SEED, BUS_BUDGET)
+- [x] Makefile `export` target: `STEPS=100 SEED=42 make export`
+- [x] Output dir format: `YYYYMMDD_HHMMSS-000080`
+- [x] `output/` added to .gitignore
+
+## Phase 8F: Tests
+- [x] Route offset: segment sharing, offset coordinates for active routes
+- [x] Stop metrics: population, satisfaction, routes_served validation
+- [x] Mode split: mode counts sum to total residents at each step
+- [x] JSON export: parse and verify full structure (7 top-level keys)
+- [x] Report: verify .md exists, contains all expected section headers
+- [x] All 45,800+ tests pass

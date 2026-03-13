@@ -1,0 +1,46 @@
+"""
+Export orchestrator: creates output directory, calls all export functions.
+"""
+
+using Dates
+
+"""
+    export_all(model, osm_graph; base_dir="output")
+
+Run all exports:
+1. Create timestamped output directory
+2. SVG maps (transport, population, land value, accessibility, catchment)
+3. SVG charts (population, commute, satisfaction, sprawl, ridership, mode split, land use)
+4. JSON data file
+5. Markdown report (+ PDF if pandoc+typst available)
+
+Returns the output directory path.
+"""
+function export_all(model, osm_graph; base_dir::String="output")
+    timestamp = Dates.format(now(), "yyyymmdd_HHMMSS")
+    step = model.step_count
+    step_padded = lpad(step, 6, '0')
+    output_dir = joinpath(base_dir, "$(timestamp)-$(step_padded)")
+    mkpath(output_dir)
+
+    @info "Exporting simulation results" output_dir=output_dir step=step
+
+    # Maps
+    export_transport_map(model, output_dir; osm_graph=osm_graph)
+    export_population_map(model, output_dir)
+    export_land_value_map(model, output_dir)
+    export_accessibility_map(model, output_dir)
+    export_stop_catchment_map(model, output_dir)
+
+    # Charts
+    export_charts(model, output_dir)
+
+    # Data
+    export_json(model, output_dir)
+
+    # Report
+    export_report(model, output_dir)
+
+    @info "All exports complete" output_dir=output_dir
+    return output_dir
+end

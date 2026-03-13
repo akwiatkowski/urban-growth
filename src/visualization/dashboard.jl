@@ -7,8 +7,10 @@ Layout (1600 × 1000):
 │              Map (85%)                   │      │
 │                                          │ Mini │
 │                                          │chart │
+│                                          │ Stop │
+│                                          │ Info │
 ├──────────────────────────────────────────┴──────┤
-│ [Play] [Step] [===Speed===]   Step: 42 | Y: 10 │
+│ [Play] [Step] [Run100] [===Speed===]  Legend    │
 └─────────────────────────────────────────────────┘
 """
 
@@ -21,8 +23,8 @@ using UrbanGrowth
 
 Launch the interactive GLMakie dashboard:
 - Left (85%): OSM map with land use overlay, agents, bus routes
-- Right (15%): Compact KPI sidebar with sparkline
-- Bottom: Play/Pause, Step, speed slider
+- Right (15%): Compact KPI sidebar with sparkline + stop info panel
+- Bottom: Play/Pause, Step, Run 100, speed slider
 """
 function run_dashboard(model; speed::Float64=0.3)
     # Create base figure and map (sets up 85/15 column layout)
@@ -40,11 +42,15 @@ function run_dashboard(model; speed::Float64=0.3)
         color = :orange, markersize = 6, marker = :diamond, alpha = 0.8
     )
 
-    # Draw initial bus routes
+    # Draw initial bus routes (with perpendicular offsets on shared segments)
     draw_bus_routes!(ax, model)
 
     # Compact metrics sidebar (right column)
-    metrics_obs = setup_metrics_panel!(fig, model)
+    metrics_obs, sidebar = setup_metrics_panel!(fig, model)
+
+    # Stop inspector: clickable stops + info panel in sidebar row 4
+    stop_info_layout = sidebar[4, 1] = GridLayout()
+    stop_state = setup_stop_inspector!(fig, ax, model, stop_info_layout)
 
     # Controls bar (bottom row, spanning both columns)
     controls = fig[2, 1:2] = GridLayout()
@@ -53,12 +59,13 @@ function run_dashboard(model; speed::Float64=0.3)
 
     play_btn = Button(controls[1, 1], label = play_label, width = 80)
     step_btn = Button(controls[1, 2], label = "Step", width = 60)
-    Label(controls[1, 3], "Speed:", halign = :right, fontsize = 11)
-    speed_slider = Slider(controls[1, 4], range = 0.05:0.05:2.0,
+    run100_btn = Button(controls[1, 3], label = "Run 100", width = 80)
+    Label(controls[1, 4], "Speed:", halign = :right, fontsize = 11)
+    speed_slider = Slider(controls[1, 5], range = 0.05:0.05:2.0,
                           startvalue = speed, width = 160)
 
     # Compact legend in control bar
-    Legend(controls[1, 5],
+    Legend(controls[1, 6],
         [MarkerElement(color = :dodgerblue, marker = :circle, markersize = 8),
          MarkerElement(color = :orange, marker = :diamond, markersize = 8),
          PolyElement(color = RGBAf(0.9, 0.8, 0.3, 0.6)),
@@ -80,9 +87,10 @@ function run_dashboard(model; speed::Float64=0.3)
         update_land_overlay!(land_colors, model.zone_grid)
         update_metrics_panel!(metrics_obs, model)
 
-        # Redraw bus routes periodically
+        # Redraw bus routes periodically (after re-optimization)
         if model.step_count % model.config.bus_reoptimize_interval == 0
             draw_bus_routes!(ax, model)
+            update_stop_inspector!(stop_state, model)
         end
     end
 
@@ -96,9 +104,32 @@ function run_dashboard(model; speed::Float64=0.3)
         do_step!()
     end
 
+    # Run 100 steps asynchronously, yielding to UI every 10 steps.
+    # Guard against re-entrant clicks — ignore if already running.
+    is_running_batch = Ref(false)
+    on(run100_btn.clicks) do _
+        is_running_batch[] && return  # ignore if already in progress
+        is_running_batch[] = true
+        was_playing = is_playing[]
+        is_playing[] = false  # pause auto-play during batch
+        play_label[] = "Play"
+        @async begin
+            try
+                for batch in 1:10
+                    for _ in 1:10
+                        do_step!()
+                    end
+                    yield()  # let Makie process events
+                end
+            finally
+                is_running_batch[] = false
+            end
+        end
+    end
+
     # Display with a descriptive window title
     screen = display(GLMakie.Screen(title = "Pobiedziska Urban Growth ABM"), fig)
-    @info "Dashboard launched. Use Play/Pause or Step buttons."
+    @info "Dashboard launched. Use Play/Pause, Step, or Run 100 buttons."
 
     # Animation loop
     @async begin

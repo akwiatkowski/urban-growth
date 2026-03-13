@@ -5,6 +5,7 @@ Usage:
     mise exec -- julia --project=. scripts/run_simulation.jl
 """
 
+using GLMakie  # Must be loaded before including visualization modules
 using UrbanGrowth
 
 # Visualization modules (loaded separately to keep core module lightweight)
@@ -12,6 +13,7 @@ include(joinpath(@__DIR__, "..", "src", "visualization", "map_view.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "land_overlay.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "bus_routes.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "metrics_panel.jl"))
+include(joinpath(@__DIR__, "..", "src", "visualization", "stop_inspector.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "dashboard.jl"))
 
 @info "Initializing Urban Growth simulation..."

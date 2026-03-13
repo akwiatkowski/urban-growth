@@ -1,4 +1,4 @@
-.PHONY: run compare deps test clean headless
+.PHONY: run compare deps test clean headless export
 
 # Launch interactive dashboard with GLMakie
 run:
@@ -28,6 +28,11 @@ deps:
 # Run tests
 test:
 	mise exec -- julia --project=. test/runtests.jl
+
+# Export simulation results (SVG maps, charts, JSON, report)
+# Usage: STEPS=100 SEED=42 make export
+export:
+	mise exec -- julia --project=. scripts/run_export.jl
 
 # Remove cached data and manifest
 clean:

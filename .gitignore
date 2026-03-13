@@ -3,4 +3,5 @@ Manifest.toml
 *.osm
 *.pbf
 data/
+output/
 .DS_Store

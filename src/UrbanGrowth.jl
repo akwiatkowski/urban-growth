@@ -40,6 +40,7 @@ include("agents/business.jl")
 include("transport/commute.jl")
 include("transport/bus_heuristic.jl")
 include("transport/bus_optimizer.jl")
+include("transport/route_analysis.jl")
 
 # Simulation core (depends on everything above)
 include("simulation/collectors.jl")
@@ -53,6 +54,8 @@ export LandMix, LandParcel, ZoneGrid
 export pure_mix, fraction, dominant_use, has_use
 export Resident, Business
 export BusStop, BusRoute, TransitSystem
+export build_segment_sharing, compute_offset_routes, compute_stop_metrics, all_unique_stops
+export collect_metrics!
 export initialize_model, get_osm_bounds
 export urban_agent_step!, urban_model_step!
 export run_dashboard

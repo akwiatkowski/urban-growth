@@ -6,7 +6,8 @@ based on the LandMix fractions — mixed-use cells show blended colors.
 Uses `image!` for direct RGBA matrix rendering.
 """
 
-using GLMakie
+# No explicit Makie backend import — this file is included by scripts that load
+# either GLMakie (dashboard) or CairoMakie (export). Both re-export Makie types.
 using UrbanGrowth
 
 # Base colors for each land use type (full opacity — blending handles alpha)

@@ -3,7 +3,8 @@ Draw bus routes and stops on the map.
 Active routes are drawn along real road paths (path_nodes), stops as markers.
 """
 
-using GLMakie
+# No explicit Makie backend import — this file is included by scripts that load
+# either GLMakie (dashboard) or CairoMakie (export). Both re-export Makie types.
 using UrbanGrowth
 
 # Palette for distinguishing bus routes
@@ -103,27 +104,32 @@ end
     draw_bus_routes!(ax, model)
 
 One-shot draw of current bus routes on the axis. Call after each optimization.
-Routes are drawn along path_nodes (real road geometry), stops as markers.
+Routes are drawn with perpendicular offsets on shared segments so overlapping
+routes are visible side-by-side.
 """
 function draw_bus_routes!(ax, model)
     transit = model.transit
+    osm_graph = model.osm_graph_drive
+
+    # Compute offset coordinates for all active routes
+    offset_coords = compute_offset_routes(transit.routes, osm_graph)
 
     for (i, route) in enumerate(transit.routes)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
 
-        # Draw route path on real roads
-        lons, lats = _route_path_coords(route, model)
-        if length(lons) >= 2
+        # Use offset coordinates if available, fallback to raw path
+        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
+            lons = [c[1] for c in offset_coords[i]]
+            lats = [c[2] for c in offset_coords[i]]
             lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
+        else
+            lons, lats = _route_path_coords(route, model)
+            if length(lons) >= 2
+                lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
+            end
         end
-
-        # Draw stops
-        slons = [s.lon for s in route.stops]
-        slats = [s.lat for s in route.stops]
-        scatter!(ax, slons, slats;
-            color = color, markersize = 8, marker = :circle,
-            strokecolor = :white, strokewidth = 1
-        )
     end
+    # Note: individual stop markers are now drawn by setup_stop_inspector!
+    # as a single unified scatter for pick() interactivity.
 end

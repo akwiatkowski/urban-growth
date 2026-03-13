@@ -15,22 +15,43 @@ function collect_metrics!(model)
     transit = model.transit
     history = model.metrics_history
 
-    # Population: count of Resident agents
-    pop = count(a -> a isa Resident, allagents(model))
-    push!(history[:population], Float64(pop))
+    # Population and mode split: single pass over all residents
+    pop = 0
+    total_commute = 0.0
+    total_sat = 0.0
+    mode_car = 0
+    mode_bus = 0
+    mode_walk = 0
 
-    # Average commute time
-    commute_times = [a.commute_time for a in allagents(model) if a isa Resident]
-    avg_commute = isempty(commute_times) ? 0.0 : sum(commute_times) / length(commute_times)
+    for a in allagents(model)
+        a isa Resident || continue
+        pop += 1
+        total_commute += a.commute_time
+        total_sat += a.satisfaction
+        if a.commute_mode == :car
+            mode_car += 1
+        elseif a.commute_mode == :bus
+            mode_bus += 1
+        else  # :walk
+            mode_walk += 1
+        end
+    end
+
+    push!(history[:population], Float64(pop))
+    avg_commute = pop > 0 ? total_commute / pop : 0.0
     push!(history[:avg_commute], avg_commute)
 
     # Transit ridership
     push!(history[:transit_ridership], transit.total_ridership)
 
-    # Average satisfaction
-    sats = [a.satisfaction for a in allagents(model) if a isa Resident]
-    avg_sat = isempty(sats) ? 0.0 : sum(sats) / length(sats)
+    # Average satisfaction (already computed above)
+    avg_sat = pop > 0 ? total_sat / pop : 0.0
     push!(history[:avg_satisfaction], avg_sat)
+
+    # Mode split: fraction of residents using each mode
+    push!(history[:mode_car], Float64(mode_car))
+    push!(history[:mode_bus], Float64(mode_bus))
+    push!(history[:mode_walk], Float64(mode_walk))
 
     # Sprawl index: fraction of developed land in outer ring (>3km from center)
     # Uses fractional LandMix: a cell is "developed" proportional to its

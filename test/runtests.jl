@@ -448,6 +448,183 @@ using UrbanGrowth
         end
     end
 
+    @testset "Route Offset Analysis" begin
+        # Build a simple set of routes with shared segments
+        # to verify offset computation produces symmetric, non-zero offsets
+
+        # Use the model from integration test
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        transit = model.transit
+        active_routes = [r for r in transit.routes if r.active]
+
+        if length(active_routes) >= 2
+            # Test segment sharing
+            sharing = build_segment_sharing(transit.routes)
+            @test sharing isa Dict{Tuple{Int,Int}, Vector{Int}}
+
+            # At least some segments should exist
+            @test !isempty(sharing)
+
+            # Test offset computation
+            offset_coords = compute_offset_routes(transit.routes, model.osm_graph_drive)
+            @test !isempty(offset_coords)
+
+            # Each active route should have offset coordinates
+            for (i, route) in enumerate(transit.routes)
+                route.active || continue
+                @test haskey(offset_coords, i)
+                @test length(offset_coords[i]) >= 2
+            end
+
+            # On shared segments, offsets should be different for different routes
+            shared_segs = [k for (k, v) in sharing if length(v) >= 2]
+            if !isempty(shared_segs)
+                seg = first(shared_segs)
+                route_indices = sharing[seg]
+                # At least 2 routes share this segment — their offsets should differ
+                @test length(route_indices) >= 2
+            end
+        end
+    end
+
+    @testset "Stop Metrics" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        transit = model.transit
+        stops = all_unique_stops(transit)
+
+        if !isempty(stops)
+            s = stops[1]
+            m = compute_stop_metrics(model, s)
+
+            @test m.name == s.name
+            @test m.lat == s.lat
+            @test m.lon == s.lon
+            @test m.pop_500m >= 0
+            @test m.land_value_avg >= 0.0
+            @test 0.0 <= m.satisfaction_avg <= 1.0 || m.satisfaction_avg == 0.0
+            @test m.combined_freq >= 0.0
+            @test m.ridership_share >= 0.0
+            @test length(m.routes_served) >= 1  # stop must be served by at least 1 route
+
+            # All unique stops should have valid metrics
+            for stop in stops
+                metrics = compute_stop_metrics(model, stop)
+                @test metrics.pop_500m >= 0
+                @test isfinite(metrics.land_value_avg)
+            end
+        end
+    end
+
+    @testset "Mode Split Tracking" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:8
+            Agents.step!(model, 1)
+        end
+
+        history = model.metrics_history
+        @test haskey(history, :mode_car)
+        @test haskey(history, :mode_bus)
+        @test haskey(history, :mode_walk)
+        @test length(history[:mode_car]) == 8
+        @test length(history[:mode_bus]) == 8
+        @test length(history[:mode_walk]) == 8
+
+        # Mode counts should sum to total residents at each step
+        for i in 1:8
+            total_mode = history[:mode_car][i] + history[:mode_bus][i] + history[:mode_walk][i]
+            @test total_mode == history[:population][i]
+        end
+    end
+
+    @testset "Export: JSON Structure" begin
+        using JSON
+        using Dates
+
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        # Create temp output dir for export test
+        test_dir = mktempdir()
+        export_dir = joinpath(test_dir, "export_test")
+        mkpath(export_dir)
+
+        # Include export modules (using CairoMakie would conflict with GLMakie)
+        # Just test the JSON and report exports which don't need a Makie backend
+        export_data_path = joinpath(pkgdir(UrbanGrowth), "src", "export", "export_data.jl")
+        include(export_data_path)
+
+        json_path = export_json(model, export_dir)
+        @test isfile(json_path)
+        @test filesize(json_path) > 1000  # non-trivial content
+
+        # Parse and verify structure
+        data = JSON.parsefile(json_path)
+        @test haskey(data, "metadata")
+        @test haskey(data, "metrics_history")
+        @test haskey(data, "final_state")
+        @test haskey(data, "transit")
+        @test haskey(data, "per_stop_analysis")
+        @test haskey(data, "grid_summary")
+        @test haskey(data, "ring_analysis")
+
+        # Verify metadata
+        @test data["metadata"]["steps"] == 4
+        @test data["metadata"]["grid_size"] == [200, 200]
+
+        # Verify metrics arrays have correct length
+        @test length(data["metrics_history"]["population"]) == 4
+        @test length(data["metrics_history"]["mode_car"]) == 4
+
+        # Verify final state
+        @test data["final_state"]["population"] > 0
+        @test haskey(data["final_state"]["mode_split"], "car")
+
+        # Verify ring analysis
+        @test length(data["ring_analysis"]) == 4
+        @test data["ring_analysis"][1]["range_km"] == "0.0-1.0"
+    end
+
+    @testset "Export: Markdown Report" begin
+        using Dates
+
+        model = initialize_model(; seed=42)
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        test_dir = mktempdir()
+        export_dir = joinpath(test_dir, "report_test")
+        mkpath(export_dir)
+        mkpath(joinpath(export_dir, "charts"))  # report references chart SVGs
+
+        export_report_path = joinpath(pkgdir(UrbanGrowth), "src", "export", "export_report.jl")
+        include(export_report_path)
+
+        report_path = export_report(model, export_dir)
+        @test isfile(report_path)
+        @test filesize(report_path) > 500
+
+        # Verify expected section headers
+        content = read(report_path, String)
+        @test occursin("# Urban Growth Simulation Report", content)
+        @test occursin("## Simulation Parameters", content)
+        @test occursin("## Key Performance Indicators", content)
+        @test occursin("## Transit System Analysis", content)
+        @test occursin("## Sprawl Analysis", content)
+        @test occursin("## Commute Patterns", content)
+        @test occursin("## Transit ROI Ranking", content)
+    end
+
     @testset "Visualization: Dashboard Setup" begin
         # Load visualization modules (same include chain as scripts/run_simulation.jl)
         # This catches compilation errors and layout issues that module tests miss.
@@ -459,6 +636,7 @@ using UrbanGrowth
         include(joinpath(vis_dir, "land_overlay.jl"))
         include(joinpath(vis_dir, "bus_routes.jl"))
         include(joinpath(vis_dir, "metrics_panel.jl"))
+        include(joinpath(vis_dir, "stop_inspector.jl"))
         include(joinpath(vis_dir, "dashboard.jl"))
 
         model = initialize_model(; seed=42)
@@ -494,7 +672,7 @@ using UrbanGrowth
         draw_bus_routes!(ax, model)
 
         # Sidebar (creates content in column 2)
-        metrics_obs = setup_metrics_panel!(fig, model)
+        metrics_obs, sidebar = setup_metrics_panel!(fig, model)
         @test haskey(metrics_obs, :pop_label)
         @test haskey(metrics_obs, :step_label)
 

@@ -66,6 +66,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
                 :commercial_zones => Float64[],
                 :residential_zones => Float64[],
                 :bus_routes_active => Float64[],
+                :mode_car => Float64[],
+                :mode_bus => Float64[],
+                :mode_walk => Float64[],
             ),
         )
     )
@@ -256,8 +259,6 @@ function _gravity_sample_work(rng, home_parcel, work_zones, work_attraction, gri
     n_candidates = min(50, length(work_zones))
     indices = rand(rng, 1:length(work_zones), n_candidates)
 
-    best_weight = 0.0
-    best_zone = work_zones[1]
     total_weight = 0.0
     cum_weights = Vector{Float64}(undef, n_candidates)
 
