@@ -42,3 +42,42 @@ mutable struct TransitSystem
 end
 
 TransitSystem() = TransitSystem(BusRoute[], 0.0, 0.0, 0.0)
+
+"""
+    route_distance_km(route::BusRoute, osm_graph) -> Float64
+
+Compute total route distance in km by summing edge weights along path_nodes.
+Edge weights from LightOSM (weight_type=:distance, graph_type=:light) are in km.
+Falls back to haversine sum between stops if path_nodes is empty.
+"""
+function route_distance_km(route::BusRoute, osm_graph)
+    if !isempty(route.path_nodes) && length(route.path_nodes) >= 2
+        total_km = 0.0
+        for i in 1:(length(route.path_nodes) - 1)
+            nid_a = route.path_nodes[i]
+            nid_b = route.path_nodes[i + 1]
+            idx_a = get(osm_graph.node_to_index, nid_a, nothing)
+            idx_b = get(osm_graph.node_to_index, nid_b, nothing)
+            if idx_a !== nothing && idx_b !== nothing
+                w = osm_graph.weights[idx_a, idx_b]
+                if w > 0.0 && !isinf(w)
+                    total_km += w
+                end
+            end
+        end
+        return total_km
+    end
+
+    # Fallback: sum haversine distances between consecutive stops
+    isempty(route.stops) && return 0.0
+    total = 0.0
+    for i in 1:(length(route.stops) - 1)
+        s1, s2 = route.stops[i], route.stops[i + 1]
+        # haversine_km may not be available here yet, use inline formula
+        dlat = deg2rad(s2.lat - s1.lat)
+        dlon = deg2rad(s2.lon - s1.lon)
+        a = sin(dlat/2)^2 + cosd(s1.lat) * cosd(s2.lat) * sin(dlon/2)^2
+        total += 2 * 6371.0 * asin(sqrt(a))
+    end
+    return total
+end

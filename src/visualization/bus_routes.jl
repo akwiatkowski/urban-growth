@@ -1,6 +1,6 @@
 """
 Draw bus routes and stops on the map.
-Active routes are shown as colored lines, stops as markers.
+Active routes are drawn along real road paths (path_nodes), stops as markers.
 """
 
 using GLMakie
@@ -26,9 +26,6 @@ function setup_bus_overlay!(ax, model)
     stop_lons_obs = Observable(Float64[])
     stop_lats_obs = Observable(Float64[])
 
-    # We'll draw routes as lines and stops as scatter
-    # Initial empty plots; updated when routes exist
-
     return (route_lons_obs, route_lats_obs, route_colors_obs,
             stop_lons_obs, stop_lats_obs)
 end
@@ -52,15 +49,19 @@ function update_bus_overlay!(ax, model, bus_obs)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
 
-        lons = [s.lon for s in route.stops]
-        lats = [s.lat for s in route.stops]
+        # Draw route along path_nodes (real road geometry)
+        lons, lats = _route_path_coords(route, model)
+        if !isempty(lons)
+            push!(new_route_lons, lons)
+            push!(new_route_lats, lats)
+            push!(new_colors, color)
+        end
 
-        push!(new_route_lons, lons)
-        push!(new_route_lats, lats)
-        push!(new_colors, color)
-
-        append!(all_stop_lons, lons)
-        append!(all_stop_lats, lats)
+        # Collect stop positions
+        for s in route.stops
+            push!(all_stop_lons, s.lon)
+            push!(all_stop_lats, s.lat)
+        end
     end
 
     route_lons[] = new_route_lons
@@ -71,9 +72,38 @@ function update_bus_overlay!(ax, model, bus_obs)
 end
 
 """
+    _route_path_coords(route, model) -> (lons, lats)
+
+Extract lat/lon coordinates from a route's path_nodes.
+Falls back to stop coordinates if path_nodes is empty.
+"""
+function _route_path_coords(route::BusRoute, model)
+    osm_graph = model.osm_graph_drive
+
+    if !isempty(route.path_nodes)
+        lons = Float64[]
+        lats = Float64[]
+        for nid in route.path_nodes
+            if haskey(osm_graph.nodes, nid)
+                nd = osm_graph.nodes[nid]
+                push!(lons, nd.location.lon)
+                push!(lats, nd.location.lat)
+            end
+        end
+        return (lons, lats)
+    end
+
+    # Fallback: straight lines between stops
+    lons = [s.lon for s in route.stops]
+    lats = [s.lat for s in route.stops]
+    return (lons, lats)
+end
+
+"""
     draw_bus_routes!(ax, model)
 
 One-shot draw of current bus routes on the axis. Call after each optimization.
+Routes are drawn along path_nodes (real road geometry), stops as markers.
 """
 function draw_bus_routes!(ax, model)
     transit = model.transit
@@ -82,11 +112,16 @@ function draw_bus_routes!(ax, model)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
 
-        lons = [s.lon for s in route.stops]
-        lats = [s.lat for s in route.stops]
+        # Draw route path on real roads
+        lons, lats = _route_path_coords(route, model)
+        if length(lons) >= 2
+            lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
+        end
 
-        lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
-        scatter!(ax, lons, lats;
+        # Draw stops
+        slons = [s.lon for s in route.stops]
+        slats = [s.lat for s in route.stops]
+        scatter!(ax, slons, slats;
             color = color, markersize = 8, marker = :circle,
             strokecolor = :white, strokewidth = 1
         )

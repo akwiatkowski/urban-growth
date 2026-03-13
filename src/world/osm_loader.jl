@@ -123,7 +123,7 @@ algorithm on the graph's distance-weighted edges.
 Returns distance in kilometers. Returns Inf if nodes are unreachable.
 
 Uses Graphs.jl's `dijkstra_shortest_paths` on the underlying SimpleWeightedGraph.
-Edge weights are in meters (LightOSM weight_type=:distance).
+Edge weights are in kilometers (LightOSM weight_type=:distance with graph_type=:light).
 """
 function graph_distance_km(osm_graph, node_id_a::Int, node_id_b::Int)
     node_id_a == 0 && return Inf
@@ -139,7 +139,45 @@ function graph_distance_km(osm_graph, node_id_a::Int, node_id_b::Int)
     g = osm_graph.graph
     ds = Graphs.dijkstra_shortest_paths(g, idx_a, osm_graph.weights)
 
-    # Distance in meters → km
-    dist_m = ds.dists[idx_b]
-    return isinf(dist_m) ? Inf : dist_m / 1000.0
+    # Weights are already in km (LightOSM :distance + :light graph)
+    dist_km = ds.dists[idx_b]
+    return isinf(dist_km) ? Inf : dist_km
+end
+
+"""
+    shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int) -> Vector{Int}
+
+Compute the shortest path between two OSM node IDs and return the full
+sequence of OSM node IDs along the path (including start and end).
+
+Returns empty vector if nodes are unreachable or invalid.
+"""
+function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int)
+    node_id_a == 0 && return Int[]
+    node_id_b == 0 && return Int[]
+    node_id_a == node_id_b && return [node_id_a]
+
+    idx_a = get(osm_graph.node_to_index, node_id_a, nothing)
+    idx_b = get(osm_graph.node_to_index, node_id_b, nothing)
+    (idx_a === nothing || idx_b === nothing) && return Int[]
+
+    g = osm_graph.graph
+    ds = Graphs.dijkstra_shortest_paths(g, idx_a, osm_graph.weights)
+
+    isinf(ds.dists[idx_b]) && return Int[]
+
+    # Trace path backwards from destination to source using parents
+    path_indices = Int[]
+    current = idx_b
+    while current != 0 && current != idx_a
+        push!(path_indices, current)
+        parent = ds.parents[current]
+        parent == 0 && break  # unreachable
+        current = parent
+    end
+    push!(path_indices, idx_a)
+    reverse!(path_indices)
+
+    # Convert graph indices back to OSM node IDs
+    return [osm_graph.index_to_node[i] for i in path_indices]
 end

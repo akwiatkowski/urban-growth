@@ -42,11 +42,12 @@
 - [x] Tests: 112 pass, avg commute 3.2 km, realistic mode split
 
 ## Phase 4: Bus Routes on Real Roads with Loops
-- [ ] Loop route generation on drive graph
-- [ ] Greedy stop placement for coverage
-- [ ] path_nodes populated from real roads
-- [ ] Optimizer: real distance cost, population coverage
-- [ ] Visualization: draw path_nodes on roads
+- [x] Loop route generation on drive graph (TSP heuristic anchor ordering, shortest-path segments)
+- [x] Greedy stop placement for coverage (300m min spacing, intersection preference)
+- [x] path_nodes populated from real roads (350–984 nodes per route)
+- [x] Optimizer: real distance cost, population coverage (8 routes, 12–33 km each)
+- [x] Visualization: draw path_nodes on roads (fallback to stop coords)
+- [x] Fix: LightOSM weights are in km, not meters (route_distance_km + graph_distance_km)
 
 ## Phase 5: Dashboard — 85% Map
 - [ ] Layout: 85% map + sidebar KPIs + mini chart

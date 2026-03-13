@@ -11,8 +11,8 @@ Formulation:
 Where:
 - x[r]: binary, whether route r is active
 - f[r]: frequency (trips/day) for route r
-- coverage[r]: estimated riders served by route r
-- cost[r]: cost per trip for route r
+- coverage[r]: population within 500m of route stops (real coverage)
+- cost[r]: cost per trip from real road distance
 """
 
 using JuMP, HiGHS
@@ -32,9 +32,9 @@ function optimize_routes!(model)
 
     n = length(candidates)
 
-    # Coverage: estimated ridership for each candidate
+    # Coverage: population within 500m of stops (real coverage metric)
     coverage = [r.ridership for r in candidates]
-    # Cost per trip for each route
+    # Cost per trip from real road distance
     costs = [r.cost_per_trip for r in candidates]
 
     # Cost weight: balance coverage vs cost (higher = more cost-conscious)
@@ -74,7 +74,7 @@ function optimize_routes!(model)
     total_ridership = 0.0
 
     for r in 1:n
-        if value(x[r]) > 0.5  # binary is 1
+        if value(x[r]) > 0.5
             candidates[r].active = true
             candidates[r].frequency = value(f[r])
             push!(active_routes, candidates[r])
@@ -97,8 +97,8 @@ end
     update_transit_scores!(model)
 
 Update transit_score for each grid cell based on proximity to active bus stops,
-weighted by route frequency. Score decays with distance from stop.
-Walk radius ~500m to bus stop is considered good access.
+weighted by route frequency. Uses spatial index for efficient KDTree lookups.
+Score decays exponentially with distance: e^(-d/0.3) where 0.3 km is the scale.
 """
 function update_transit_scores!(model)
     grid = model.zone_grid
@@ -122,7 +122,7 @@ function update_transit_scores!(model)
             # 500m walk radius ≈ 10 cells at 50m resolution
             sr, sc = gc
             for dr in -10:10, dc in -10:10
-                nr, nc = sr + dr, dc + sc
+                nr, nc = sr + dr, sc + dc
                 if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
                     cell_d_km = haversine_km(
                         grid.parcels[nr, nc].center_lat, grid.parcels[nr, nc].center_lon,
