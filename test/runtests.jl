@@ -3,13 +3,50 @@ using UrbanGrowth
 
 @testset "UrbanGrowth" begin
     @testset "Config" begin
+        # Default config
         cfg = SimConfig()
+        @test cfg.location_key == "pobiedziska"
+        @test cfg.location_name == "Pobiedziska"
         @test cfg.center_lat ≈ 52.4747
         @test cfg.center_lon ≈ 17.2872
         @test cfg.area_size_km == 10.0
         @test cfg.steps_per_year == 4
         @test cfg.total_steps == 80
         @test cfg.grid_cell_size_m == 50.0
+
+        # YAML config loading
+        cfg_yml = load_config("pobiedziska")
+        @test cfg_yml.location_key == "pobiedziska"
+        @test cfg_yml.location_name == "Pobiedziska"
+        @test cfg_yml.center_lat ≈ 52.4747
+        @test cfg_yml.center_lon ≈ 17.2872
+
+        # Multi-location: Strzelno
+        cfg_s = load_config("strzelno")
+        @test cfg_s.location_key == "strzelno"
+        @test cfg_s.location_name == "Strzelno"
+        @test cfg_s.center_lat ≈ 52.62759
+        @test cfg_s.center_lon ≈ 18.17115
+
+        # Multi-location: Wągrowiec (Polish diacritics in display name)
+        cfg_w = load_config("wagrowiec")
+        @test cfg_w.location_key == "wagrowiec"
+        @test cfg_w.location_name == "Wągrowiec"
+        @test cfg_w.center_lat ≈ 52.80935
+        @test cfg_w.center_lon ≈ 17.20251
+
+        # Multi-location: Górowo Iławieckie (spaces + diacritics in display name)
+        cfg_g = load_config("gorowo-ilawieckie")
+        @test cfg_g.location_key == "gorowo-ilawieckie"
+        @test cfg_g.location_name == "Górowo Iławieckie"
+        @test cfg_g.center_lat ≈ 54.28437
+        @test cfg_g.center_lon ≈ 20.49407
+
+        # Missing config → warn + defaults
+        cfg_missing = load_config("nonexistent")
+        @test cfg_missing.location_key == "nonexistent"
+        @test cfg_missing.location_name == "nonexistent"
+        @test cfg_missing.center_lat ≈ 52.4747  # falls back to defaults
     end
 
     @testset "Haversine" begin
@@ -248,6 +285,156 @@ using UrbanGrowth
         @test cfg.use_osm_buildings == true
         cfg.use_osm_buildings = false
         @test cfg.use_osm_buildings == false
+    end
+
+    @testset "MapFeatures" begin
+        # Empty constructor
+        mf = MapFeatures()
+        @test isempty(mf.places)
+        @test isempty(mf.polygons)
+        @test isempty(mf.lines)
+        @test isempty(mf.points)
+
+        # Construct with data
+        places = [PlaceLabel(52.0, 17.0, "TestTown", :town)]
+        polygons = [GeoPolygon([52.0, 52.1, 52.1], [17.0, 17.0, 17.1], :water, "Lake")]
+        lines = [GeoLine([52.0, 52.1], [17.0, 17.1], :railway, "Rail")]
+        points = [PointFeature(52.0, 17.0, "Station", :train_station)]
+        mf = MapFeatures(places, polygons, lines, points)
+
+        @test length(mf.places) == 1
+        @test mf.places[1].name == "TestTown"
+        @test mf.places[1].place_type == :town
+
+        @test length(mf.polygons) == 1
+        @test mf.polygons[1].feature_type == :water
+        @test length(mf.polygons[1].lats) == 3
+
+        @test length(mf.lines) == 1
+        @test mf.lines[1].feature_type == :railway
+
+        @test length(mf.points) == 1
+        @test mf.points[1].feature_type == :train_station
+    end
+
+    @testset "Feature Loader: Node Parsing" begin
+        # Test _parse_node_feature! for different tag combos
+        places = PlaceLabel[]
+        points = PointFeature[]
+
+        # Place node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.0, "lon" => 17.0),
+            Dict("place" => "village", "name" => "Wieś"))
+        @test length(places) == 1
+        @test places[1].place_type == :village
+        @test places[1].name == "Wieś"
+
+        # Train station node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.1, "lon" => 17.1),
+            Dict("railway" => "station", "name" => "PKP"))
+        @test length(points) == 1
+        @test points[1].feature_type == :train_station
+
+        # School node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.2, "lon" => 17.2),
+            Dict("amenity" => "school", "name" => "SP1"))
+        @test length(points) == 2
+        @test points[2].feature_type == :school
+
+        # Bus stop node
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 52.3, "lon" => 17.3),
+            Dict("highway" => "bus_stop", "name" => "Stop"))
+        @test length(points) == 3
+        @test points[3].feature_type == :bus_stop
+
+        # Invalid coordinates → skip
+        UrbanGrowth._parse_node_feature!(places, points,
+            Dict("lat" => 0.0, "lon" => 0.0),
+            Dict("place" => "town", "name" => "Ghost"))
+        @test length(places) == 1  # unchanged
+    end
+
+    @testset "Feature Loader: Way Parsing" begin
+        polygons = GeoPolygon[]
+        lines = GeoLine[]
+        points = PointFeature[]
+
+        # Water way
+        geom = [Dict("lat" => 52.0, "lon" => 17.0),
+                Dict("lat" => 52.1, "lon" => 17.0),
+                Dict("lat" => 52.1, "lon" => 17.1)]
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("natural" => "water", "name" => "Lake"))
+        @test length(polygons) == 1
+        @test polygons[1].feature_type == :water
+
+        # Forest way
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("landuse" => "forest"))
+        @test length(polygons) == 2
+        @test polygons[2].feature_type == :forest
+
+        # Railway way
+        rail_geom = [Dict("lat" => 52.0, "lon" => 17.0),
+                     Dict("lat" => 52.5, "lon" => 17.5)]
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => rail_geom),
+            Dict("railway" => "rail"))
+        @test length(lines) == 1
+        @test lines[1].feature_type == :railway
+
+        # School way → centroid PointFeature
+        UrbanGrowth._parse_way_feature!(polygons, lines, points,
+            Dict("geometry" => geom),
+            Dict("amenity" => "school", "name" => "Szkoła"))
+        @test length(points) == 1
+        @test points[1].feature_type == :school
+        @test points[1].name == "Szkoła"
+        # Centroid should be mean of coords
+        @test points[1].lat ≈ (52.0 + 52.1 + 52.1) / 3.0
+    end
+
+    @testset "Feature Loader: Way Coord Extraction" begin
+        # Valid geometry
+        el = Dict("geometry" => [
+            Dict("lat" => 52.0, "lon" => 17.0),
+            Dict("lat" => 52.1, "lon" => 17.1),
+        ])
+        lats, lons = UrbanGrowth._extract_way_coords(el)
+        @test length(lats) == 2
+        @test lats[1] ≈ 52.0
+        @test lons[2] ≈ 17.1
+
+        # Missing geometry
+        lats, lons = UrbanGrowth._extract_way_coords(Dict{String,Any}())
+        @test isempty(lats)
+        @test isempty(lons)
+    end
+
+    @testset "Feature Loader: Download + Cache" begin
+        # download_map_features should cache to data/<key>_features.json
+        cfg = SimConfig()
+        features = download_map_features(cfg)
+        @test features isa MapFeatures
+
+        # Should have fetched *some* data for Pobiedziska (real OSM data)
+        total = length(features.places) + length(features.polygons) +
+                length(features.lines) + length(features.points)
+        @test total > 0
+
+        # Cache file should exist
+        cache_path = joinpath(pkgdir(UrbanGrowth), "data", "$(cfg.location_key)_features.json")
+        @test isfile(cache_path)
+
+        # Second call should use cache (no network request)
+        features2 = download_map_features(cfg)
+        @test length(features2.places) == length(features.places)
     end
 
     @testset "POI Classification" begin
@@ -533,15 +720,169 @@ using UrbanGrowth
         @test haskey(history, :mode_car)
         @test haskey(history, :mode_bus)
         @test haskey(history, :mode_walk)
+        @test haskey(history, :mode_cycle)
         @test length(history[:mode_car]) == 8
         @test length(history[:mode_bus]) == 8
         @test length(history[:mode_walk]) == 8
+        @test length(history[:mode_cycle]) == 8
 
         # Mode counts should sum to total residents at each step
         for i in 1:8
-            total_mode = history[:mode_car][i] + history[:mode_bus][i] + history[:mode_walk][i]
+            total_mode = history[:mode_car][i] + history[:mode_bus][i] +
+                         history[:mode_walk][i] + history[:mode_cycle][i] +
+                         history[:mode_train][i]
             @test total_mode == history[:population][i]
         end
+
+        # At least some cyclists should exist (cycle_preference=0.3 default)
+        total_cyclists = sum(history[:mode_cycle])
+        @test total_cyclists > 0
+    end
+
+    @testset "Energy Tracking" begin
+        model = initialize_model(; seed=42)
+        for _ in 1:8
+            Agents.step!(model, 1)
+        end
+
+        history = model.metrics_history
+        @test haskey(history, :energy_total)
+        @test haskey(history, :energy_per_capita)
+        @test haskey(history, :energy_car)
+        @test haskey(history, :energy_transit)
+        @test haskey(history, :energy_active)
+        @test length(history[:energy_total]) == 8
+
+        # Energy should be positive (people are commuting)
+        @test all(e -> e > 0, history[:energy_total])
+        @test all(e -> e > 0, history[:energy_per_capita])
+
+        # Car energy should dominate (most agents drive)
+        @test history[:energy_car][end] > history[:energy_transit][end]
+        @test history[:energy_car][end] > history[:energy_active][end]
+
+        # Energy per capita should be finite
+        @test all(isfinite, history[:energy_per_capita])
+    end
+
+    @testset "Cycling Mode Parameters" begin
+        cfg = SimConfig()
+        @test cfg.cycle_speed_kmh == 15.0
+        @test cfg.cycle_max_min == 30.0
+        @test cfg.cycle_preference == 0.3
+        @test cfg.energy_walk == 0.05
+        @test cfg.energy_cycle == 0.01
+        @test cfg.energy_car == 0.18
+        @test cfg.energy_bus == 0.04
+        @test cfg.energy_train == 0.05
+    end
+
+    @testset "External Cities Config" begin
+        # Pobiedziska has 3 external cities
+        cfg = load_config("pobiedziska")
+        @test length(cfg.external_cities) == 3
+        @test cfg.external_cities[1].name == "Poznań"
+        @test cfg.external_cities[1].population == 540000
+        @test cfg.external_cities[1].jobs == 280000
+        @test cfg.external_cities[1].train_time_min == 25.0
+        @test cfg.external_cities[1].car_time_min == 30.0
+
+        # Strzelno has 4 external cities
+        cfg_s = load_config("strzelno")
+        @test length(cfg_s.external_cities) == 4
+        @test cfg_s.external_cities[1].name == "Inowrocław"
+
+        # Górowo Iławieckie — Lidzbark has no train (YAML null → nothing)
+        cfg_g = load_config("gorowo-ilawieckie")
+        @test length(cfg_g.external_cities) == 3
+        lidzbark = cfg_g.external_cities[2]
+        @test lidzbark.name == "Lidzbark Warmiński"
+        @test lidzbark.train_time_min === nothing
+
+        # Default config has no external cities
+        cfg_default = SimConfig()
+        @test isempty(cfg_default.external_cities)
+    end
+
+    @testset "School Proximity" begin
+        cfg = SimConfig()
+        @test cfg.w_school == 0.0  # disabled by default
+
+        # Test _school_proximity_utility directly
+        features = MapFeatures(
+            PlaceLabel[],
+            GeoPolygon[],
+            GeoLine[],
+            [PointFeature(52.0, 17.0, "School", :school)]
+        )
+
+        # Parcel at the school location → utility ≈ 1.0
+        p_near = LandParcel(RESIDENTIAL, 52.0, 17.0)
+        u_near = UrbanGrowth._school_proximity_utility(p_near, features)
+        @test u_near > 0.9
+
+        # Parcel 5 km away → utility = 0.0 (beyond 3 km threshold)
+        p_far = LandParcel(RESIDENTIAL, 52.05, 17.0)  # ~5.5 km north
+        u_far = UrbanGrowth._school_proximity_utility(p_far, features)
+        @test u_far == 0.0
+    end
+
+    @testset "Bus Stop Naming" begin
+        features = MapFeatures(
+            [PlaceLabel(52.0, 17.0, "Centrum", :village)],
+            GeoPolygon[],
+            GeoLine[],
+            [PointFeature(52.001, 17.001, "Szkoła Podstawowa", :school)]
+        )
+
+        # Stop near school → should get school name
+        name = UrbanGrowth.name_stop(52.001, 17.001, features, "R-S1")
+        @test name == "Szkoła Podstawowa"
+
+        # Stop far from anything → fallback
+        name_far = UrbanGrowth.name_stop(53.0, 18.0, features, "R-S2")
+        @test name_far == "R-S2"
+
+        # Stop near place label → gets place name
+        name_place = UrbanGrowth.name_stop(52.0, 17.0, features, "R-S3")
+        @test name_place == "Szkoła Podstawowa"  # school is closer (within 200m)
+    end
+
+    @testset "BusRoute Name Field" begin
+        stops = [BusStop(1, 52.0, 17.0, "Start"), BusStop(2, 52.1, 17.1, "End")]
+        route = BusRoute(1, "Start → End", stops, Int[], 5.0, 10.0, 100.0, true)
+        @test route.name == "Start → End"
+        @test route.id == 1
+    end
+
+    @testset "Route Name Builder" begin
+        stops = [
+            BusStop(1, 52.0, 17.0, "Centrum"),
+            BusStop(2, 52.01, 17.01, "Szkoła Nr 1"),
+            BusStop(3, 52.02, 17.02, "Dworzec"),
+        ]
+        name = UrbanGrowth._build_route_name(stops)
+        # Should include the notable stop (contains "szkoł")
+        @test occursin("→", name)
+        @test occursin("Centrum", name)
+        @test occursin("Dworzec", name)
+    end
+
+    @testset "Train Mode" begin
+        # Train mode requires external_cities + train station nearby
+        model = initialize_model(; seed=42)
+
+        # Check that mode_train metric exists
+        @test haskey(model.metrics_history, :mode_train)
+
+        # Run a few steps
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        # Train mode count should be tracked (may be 0 if no agents near stations)
+        @test length(model.metrics_history[:mode_train]) == 4
+        @test all(isfinite, model.metrics_history[:mode_train])
     end
 
     @testset "Export: JSON Structure" begin

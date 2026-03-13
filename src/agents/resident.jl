@@ -42,6 +42,7 @@ end
 Compute commute time in minutes from cached road distance.
 Uses mode-specific speeds:
 - Car: 40 km/h (mixed urban/rural with stops and traffic)
+- Cycle: e-bike speed from config (default 15 km/h)
 - Bus: walk to stop + wait + ride + walk from stop
 - Walk: 5 km/h
 
@@ -51,9 +52,25 @@ For bus, the total time includes:
 function compute_commute_time(model, agent::Resident)
     d_km = agent.cached_commute_km
 
-    if agent.commute_mode == :car
+    if agent.commute_mode == :train
+        # Train commute: walk to station + wait + ride
+        # Walk: ~1 km to station at 5 km/h = 12 min
+        walk_time = 12.0
+        # Wait: regional headway ~30 min, half-headway = 15 min
+        wait_time = 15.0
+        # Ride: use the shortest external city train time from config
+        ride_time = 30.0  # default fallback
+        for city in model.config.external_cities
+            city.train_time_min === nothing && continue
+            ride_time = min(ride_time, city.train_time_min)
+        end
+        return walk_time + wait_time + ride_time
+    elseif agent.commute_mode == :car
         # 40 km/h average in mixed urban/rural
         return (d_km / 40.0) * 60.0
+    elseif agent.commute_mode == :cycle
+        # E-bike speed from config (default 15 km/h, urban with stops)
+        return (d_km / model.config.cycle_speed_kmh) * 60.0
     elseif agent.commute_mode == :bus
         # Bus time = walk to stop + wait + ride + walk from stop
         # Average walk to stop: ~300m at 5 km/h = 3.6 min
@@ -90,12 +107,16 @@ end
     compute_satisfaction(model, agent::Resident) -> Float64
 
 Resident utility function:
-  U = w_commute*(1 - t/90) + w_rent*(1 - rent/income) + w_green*green + w_service*service
+  U = w_commute*(1 - t/90) + w_rent*(1 - rent/income) + w_green*green
+    + w_service*service + w_school*school_proximity
 
 - t: commute time in minutes; 90 min is the "misery threshold"
 - rent: estimated from land value of home zone
 - green: sum of PARK + FARMLAND fractions in neighborhood (fractional from LandMix)
 - service: sum of SHOP fractions in neighborhood (fractional from LandMix)
+- school_proximity: 1 - clamp(d_nearest_school / 3 km, 0, 1) — opt-in via w_school > 0
+
+When w_school > 0, all weights are renormalized to sum to 1.0.
 """
 function compute_satisfaction(model, agent::Resident)
     cfg = model.config
@@ -128,12 +149,46 @@ function compute_satisfaction(model, agent::Resident)
     green_access = total_count > 0 ? green_sum / total_count : 0.0
     service_access = total_count > 0 ? service_sum / total_count : 0.0
 
-    U = cfg.w_commute * commute_util +
-        cfg.w_rent * rent_util +
-        cfg.w_green * green_access +
-        cfg.w_service * service_access
+    # School proximity (opt-in via w_school > 0)
+    school_util = 0.0
+    if cfg.w_school > 0.0
+        school_util = _school_proximity_utility(home, model.map_features)
+    end
+
+    # Compute weighted utility — renormalize weights if w_school > 0
+    w_total = cfg.w_commute + cfg.w_rent + cfg.w_green + cfg.w_service + cfg.w_school
+    if w_total > 0.0
+        U = (cfg.w_commute * commute_util +
+             cfg.w_rent * rent_util +
+             cfg.w_green * green_access +
+             cfg.w_service * service_access +
+             cfg.w_school * school_util) / w_total
+    else
+        U = 0.5
+    end
 
     return clamp(U, 0.0, 1.0)
+end
+
+"""
+    _school_proximity_utility(home_parcel, features::MapFeatures) -> Float64
+
+School proximity utility: 1 - clamp(d_nearest_school_km / 3.0, 0, 1).
+3 km = maximum acceptable school distance (Polish gmina guidelines).
+
+Returns 1.0 if a school is at the parcel location, 0.0 if > 3 km away.
+"""
+function _school_proximity_utility(home_parcel, features::MapFeatures)
+    d_min_km = 3.0  # threshold (returns 0.0 beyond this)
+
+    for pf in features.points
+        (pf.feature_type == :school || pf.feature_type == :kindergarten) || continue
+        d = haversine_km(home_parcel.center_lat, home_parcel.center_lon,
+                         pf.lat, pf.lon)
+        d < d_min_km && (d_min_km = d)
+    end
+
+    return 1.0 - clamp(d_min_km / 3.0, 0.0, 1.0)
 end
 
 """
@@ -160,11 +215,17 @@ function maybe_relocate!(model, agent::Resident)
         p = grid.parcels[r, c]
         has_use(p.land_mix, RESIDENTIAL) || continue
 
-        # Score: proximity to work, reasonable land value
+        # Score: proximity to work, transit access, reasonable land value
         d_work = haversine_km(p.center_lat, p.center_lon,
                               grid.parcels[agent.work_zone...].center_lat,
                               grid.parcels[agent.work_zone...].center_lon)
         score = -d_work + p.transit_score * 2.0 - p.land_value * 0.01
+
+        # School proximity bonus for agents with school preference
+        if cfg.w_school > 0.0
+            school_util = _school_proximity_utility(p, model.map_features)
+            score += school_util * 2.0  # boost if nearest school < 1 km
+        end
         if score > best_value
             best_value = score
             best_zone = (r, c)

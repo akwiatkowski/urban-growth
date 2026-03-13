@@ -1,17 +1,18 @@
 """
 Headless export script: initialize model, run N steps, call export_all.
 
-Uses CairoMakie (NOT GLMakie) for headless SVG/PDF rendering.
+Uses CairoMakie (NOT GLMakie) for headless SVG/PNG rendering.
 Only one Makie backend can be active per process — this script uses Cairo,
 while run_simulation.jl uses GL.
 
 Environment variables:
+- LOCATION: config name from config/<location>.yml (default: "pobiedziska")
 - STEPS: number of simulation steps (default: 80)
 - SEED:  random seed (default: 42)
 - BUS_BUDGET: annual transit budget in PLN (default: 100000)
 
 Usage:
-    STEPS=100 SEED=42 mise exec -- julia --project=. scripts/run_export.jl
+    LOCATION=strzelno STEPS=100 SEED=42 mise exec -- julia --project=. scripts/run_export.jl
 """
 
 # CairoMakie MUST be loaded before any other Makie backend
@@ -30,6 +31,7 @@ const VIS_DIR = joinpath(@__DIR__, "..", "src", "visualization")
 # but needs the Makie color types available
 include(joinpath(VIS_DIR, "land_overlay.jl"))
 include(joinpath(VIS_DIR, "bus_routes.jl"))
+include(joinpath(VIS_DIR, "geo_features.jl"))
 
 # Export modules
 include(joinpath(EXPORT_DIR, "export_maps.jl"))
@@ -39,19 +41,20 @@ include(joinpath(EXPORT_DIR, "export_report.jl"))
 include(joinpath(EXPORT_DIR, "export_all.jl"))
 
 # Parse environment variables
+location = get(ENV, "LOCATION", "pobiedziska")
 steps = parse(Int, get(ENV, "STEPS", "80"))
 seed = parse(Int, get(ENV, "SEED", "42"))
 bus_budget = parse(Float64, get(ENV, "BUS_BUDGET", "100000"))
 
-@info "Headless export" steps=steps seed=seed bus_budget=bus_budget
+@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget
 
 # Initialize model
-cfg = SimConfig()
+cfg = load_config(location)
 cfg.bus_budget = bus_budget
 model = initialize_model(; seed=seed, cfg=cfg)
 
 # Load OSM graph for map rendering (CairoMakie compatible)
-osm_path = joinpath(@__DIR__, "..", "data", "pobiedziska.json")
+osm_path = joinpath(@__DIR__, "..", "data", "$(cfg.location_key).json")
 osm_graph = graph_from_file(osm_path;
     graph_type = :light,
     weight_type = :distance,

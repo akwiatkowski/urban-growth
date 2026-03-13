@@ -1,10 +1,20 @@
 """
-SVG map exports using CairoMakie. Each map is a large, zoomable vector graphic
-suitable for printing or embedding in reports.
+SVG+PNG map exports using CairoMakie. Each map is saved as both a zoomable
+vector SVG and a retina-resolution PNG (2× pixel density).
 
 These functions are included by `scripts/run_export.jl` (CairoMakie backend),
 NOT by the main UrbanGrowth module (which is backend-agnostic).
 """
+
+"""
+    _save_dual(path_base, fig)
+
+Save figure as both SVG and PNG. PNG uses px_per_unit=2 for retina displays.
+"""
+function _save_dual(path_base::String, fig)
+    save(path_base * ".svg", fig)
+    save(path_base * ".png", fig; px_per_unit = 2)
+end
 
 """
     export_transport_map(model, output_dir; osm_graph=nothing)
@@ -19,12 +29,15 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
 
     fig = Figure(size = (3000, 3000), fontsize = 18)
     ax = Axis(fig[1, 1],
-        title = "Transport Network — Pobiedziska",
+        title = "Transport Network — $(model.config.location_name)",
         titlesize = 24,
         aspect = AxisAspect(1.0),
     )
     xlims!(ax, grid.min_lon, grid.max_lon)
     ylims!(ax, grid.min_lat, grid.max_lat)
+
+    # Geographic features: background (forests, water)
+    draw_geo_features!(ax, model.map_features; layer=:background)
 
     # Land use overlay
     colors = compute_land_colors(grid)
@@ -34,6 +47,9 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
 
     # OSM basemap
     osmplot!(ax, osm_g)
+
+    # Geographic features: midground (railways, waterways, stations)
+    draw_geo_features!(ax, model.map_features; layer=:midground)
 
     # Offset bus routes
     offset_coords = compute_offset_routes(transit.routes, osm_g)
@@ -50,7 +66,8 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
             lines!(ax, rlons, rlats; color = color, linewidth = 4, alpha = 0.85)
         end
 
-        push!(route_labels, "Route $(route.id)")
+        label = isempty(route.name) ? "Route $(route.id)" : route.name
+        push!(route_labels, label)
         push!(route_elements, LineElement(color = color, linewidth = 3))
     end
 
@@ -71,16 +88,19 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
         end
     end
 
+    # Geographic features: foreground (place names, road labels)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
+
     # Legend
     if !isempty(route_elements)
         Legend(fig[1, 2], route_elements, route_labels,
             "Bus Routes", framevisible = true, labelsize = 14)
     end
 
-    path = joinpath(output_dir, "transport_map.svg")
-    save(path, fig)
-    @info "Exported" file=path
-    return path
+    path_base = joinpath(output_dir, "transport_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 """
@@ -93,12 +113,15 @@ function export_population_map(model, output_dir)
 
     fig = Figure(size = (3000, 3000), fontsize = 18)
     ax = Axis(fig[1, 1],
-        title = "Population Density — Pobiedziska",
+        title = "Population Density — $(model.config.location_name)",
         titlesize = 24,
         aspect = AxisAspect(1.0),
     )
     xlims!(ax, grid.min_lon, grid.max_lon)
     ylims!(ax, grid.min_lat, grid.max_lat)
+
+    # Geographic features: background (forests, water)
+    draw_geo_features!(ax, model.map_features; layer=:background)
 
     # Population density matrix (grid[r,c].population → Matrix for heatmap)
     pop_matrix = Matrix{Float64}(undef, grid.cols, grid.rows)
@@ -141,10 +164,14 @@ function export_population_map(model, output_dir)
             color = :dodgerblue, markersize = 2, alpha = 0.4)
     end
 
-    path = joinpath(output_dir, "population_map.svg")
-    save(path, fig)
-    @info "Exported" file=path
-    return path
+    # Geographic features: midground + foreground
+    draw_geo_features!(ax, model.map_features; layer=:midground)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
+
+    path_base = joinpath(output_dir, "population_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 """
@@ -157,12 +184,15 @@ function export_land_value_map(model, output_dir)
 
     fig = Figure(size = (3000, 3000), fontsize = 18)
     ax = Axis(fig[1, 1],
-        title = "Land Value (PLN/m²) — Pobiedziska",
+        title = "Land Value (PLN/m²) — $(model.config.location_name)",
         titlesize = 24,
         aspect = AxisAspect(1.0),
     )
     xlims!(ax, grid.min_lon, grid.max_lon)
     ylims!(ax, grid.min_lat, grid.max_lat)
+
+    # Geographic features: background (forests, water)
+    draw_geo_features!(ax, model.map_features; layer=:background)
 
     val_matrix = Matrix{Float64}(undef, grid.cols, grid.rows)
     for r in 1:grid.rows, c in 1:grid.cols
@@ -185,10 +215,14 @@ function export_land_value_map(model, output_dir)
             strokecolor = :white, strokewidth = 1)
     end
 
-    path = joinpath(output_dir, "land_value_map.svg")
-    save(path, fig)
-    @info "Exported" file=path
-    return path
+    # Geographic features: midground + foreground
+    draw_geo_features!(ax, model.map_features; layer=:midground)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
+
+    path_base = joinpath(output_dir, "land_value_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 """
@@ -201,12 +235,15 @@ function export_accessibility_map(model, output_dir)
 
     fig = Figure(size = (3000, 3000), fontsize = 18)
     ax = Axis(fig[1, 1],
-        title = "Transit Accessibility — Pobiedziska",
+        title = "Transit Accessibility — $(model.config.location_name)",
         titlesize = 24,
         aspect = AxisAspect(1.0),
     )
     xlims!(ax, grid.min_lon, grid.max_lon)
     ylims!(ax, grid.min_lat, grid.max_lat)
+
+    # Geographic features: background (forests, water)
+    draw_geo_features!(ax, model.map_features; layer=:background)
 
     acc_matrix = Matrix{Float64}(undef, grid.cols, grid.rows)
     for r in 1:grid.rows, c in 1:grid.cols
@@ -234,10 +271,14 @@ function export_accessibility_map(model, output_dir)
             color = :red, markersize = 4, alpha = 0.5, marker = :circle)
     end
 
-    path = joinpath(output_dir, "accessibility_map.svg")
-    save(path, fig)
-    @info "Exported" file=path
-    return path
+    # Geographic features: midground + foreground
+    draw_geo_features!(ax, model.map_features; layer=:midground)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
+
+    path_base = joinpath(output_dir, "accessibility_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end
 
 """
@@ -251,12 +292,15 @@ function export_stop_catchment_map(model, output_dir)
 
     fig = Figure(size = (3000, 3000), fontsize = 18)
     ax = Axis(fig[1, 1],
-        title = "Stop Catchment Coverage — Pobiedziska",
+        title = "Stop Catchment Coverage — $(model.config.location_name)",
         titlesize = 24,
         aspect = AxisAspect(1.0),
     )
     xlims!(ax, grid.min_lon, grid.max_lon)
     ylims!(ax, grid.min_lat, grid.max_lat)
+
+    # Geographic features: background (forests, water)
+    draw_geo_features!(ax, model.map_features; layer=:background)
 
     # Land use base
     colors = compute_land_colors(grid)
@@ -311,6 +355,10 @@ function export_stop_catchment_map(model, output_dir)
             color = :navy, linewidth = 1, alpha = 0.4)
     end
 
+    # Geographic features: midground + foreground
+    draw_geo_features!(ax, model.map_features; layer=:midground)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
+
     # Legend
     Legend(fig[1, 2],
         [PolyElement(color = RGBAf(0.7, 0.7, 0.7, 0.5)),
@@ -320,8 +368,8 @@ function export_stop_catchment_map(model, output_dir)
         ["No coverage", "1 stop", "2 stops", "3+ stops"],
         "Catchment Overlap", framevisible = true, labelsize = 14)
 
-    path = joinpath(output_dir, "stop_catchment_map.svg")
-    save(path, fig)
-    @info "Exported" file=path
-    return path
+    path_base = joinpath(output_dir, "stop_catchment_map")
+    _save_dual(path_base, fig)
+    @info "Exported" svg="$(path_base).svg" png="$(path_base).png"
+    return path_base * ".svg"
 end

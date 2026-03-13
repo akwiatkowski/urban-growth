@@ -1,0 +1,28 @@
+name: Strzelno
+center_lat: 52.62759
+center_lon: 18.17115
+area_size_km: 10
+
+# External employment centers — between Inowrocław and Mogilno
+# Sources: GUS 2023 population data, PKP timetables
+external_cities:
+  - name: Inowrocław
+    population: 73000
+    jobs: 32000
+    train_time_min: 20  # PKP: Strzelno → Inowrocław
+    car_time_min: 20    # ~18 km
+  - name: Bydgoszcz
+    population: 340000
+    jobs: 170000
+    train_time_min: 55  # Strzelno → Bydgoszcz via Inowrocław
+    car_time_min: 55    # ~55 km
+  - name: Mogilno
+    population: 12000
+    jobs: 5000
+    train_time_min: 10  # Strzelno → Mogilno
+    car_time_min: 15    # ~15 km
+  - name: Toruń
+    population: 195000
+    jobs: 95000
+    train_time_min: 60  # via Inowrocław
+    car_time_min: 65    # ~65 km

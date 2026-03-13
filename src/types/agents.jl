@@ -10,7 +10,7 @@ using Agents
     home_zone::Tuple{Int,Int}    # (row, col) in ZoneGrid
     work_zone::Tuple{Int,Int}    # (row, col) in ZoneGrid
     satisfaction::Float64        # 0-1, below threshold triggers relocation
-    commute_mode::Symbol         # :car, :bus, :walk
+    commute_mode::Symbol         # :car, :bus, :walk, :cycle, :train
     commute_time::Float64        # Minutes (computed from graph)
     years_at_location::Int       # Inertia factor — moving has cost
     cached_commute_km::Float64   # Graph shortest-path distance, recomputed on relocation

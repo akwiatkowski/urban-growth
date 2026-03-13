@@ -40,6 +40,8 @@ function export_json(model, output_dir)
             "min_lon" => grid.min_lon, "max_lon" => grid.max_lon,
         ),
         "config" => Dict(
+            "location_key" => cfg.location_key,
+            "location_name" => cfg.location_name,
             "center_lat" => cfg.center_lat, "center_lon" => cfg.center_lon,
             "area_size_km" => cfg.area_size_km,
             "bus_budget" => cfg.bus_budget,
@@ -61,7 +63,9 @@ function export_json(model, output_dir)
         "jobs" => sum(grid.parcels[r, c].jobs for r in 1:grid.rows, c in 1:grid.cols),
         "mode_split" => Dict(
             "car" => n_steps > 0 && haskey(history, :mode_car) ? history[:mode_car][end] : 0.0,
+            "train" => n_steps > 0 && haskey(history, :mode_train) ? history[:mode_train][end] : 0.0,
             "bus" => n_steps > 0 && haskey(history, :mode_bus) ? history[:mode_bus][end] : 0.0,
+            "cycle" => n_steps > 0 && haskey(history, :mode_cycle) ? history[:mode_cycle][end] : 0.0,
             "walk" => n_steps > 0 && haskey(history, :mode_walk) ? history[:mode_walk][end] : 0.0,
         ),
         "avg_satisfaction" => n_steps > 0 ? history[:avg_satisfaction][end] : 0.0,

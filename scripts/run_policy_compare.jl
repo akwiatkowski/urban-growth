@@ -17,12 +17,14 @@ using GLMakie
 
 @info "Policy comparison: Low vs High transit budget"
 
+location = get(ENV, "LOCATION", "pobiedziska")
+
 # Scenario A: Low transit budget
-cfg_low = load_config()
+cfg_low = load_config(location)
 cfg_low.bus_budget = 50_000.0
 
 # Scenario B: High transit budget
-cfg_high = load_config()
+cfg_high = load_config(location)
 cfg_high.bus_budget = 200_000.0
 
 @info "Initializing Scenario A (low budget)..."

@@ -1,0 +1,23 @@
+name: Pobiedziska
+center_lat: 52.4747
+center_lon: 17.2872
+area_size_km: 10
+
+# External employment centers — satellite of Poznań metro area
+# Sources: GUS 2023 population data, Koleje Wielkopolskie timetables
+external_cities:
+  - name: Poznań
+    population: 540000
+    jobs: 280000        # ~52% employment rate (GUS 2023)
+    train_time_min: 25  # Koleje Wielkopolskie: Pobiedziska → Poznań Główny
+    car_time_min: 30    # ~20 km via DK92
+  - name: Gniezno
+    population: 68000
+    jobs: 30000
+    train_time_min: 15  # Pobiedziska → Gniezno
+    car_time_min: 25    # ~25 km
+  - name: Swarzędz
+    population: 30000
+    jobs: 15000
+    train_time_min: 12  # intermediate stop on Poznań line
+    car_time_min: 15    # ~10 km

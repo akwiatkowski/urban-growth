@@ -1,5 +1,5 @@
 """
-Data collection: population, ridership, land use mix, sprawl index.
+Data collection: population, ridership, land use mix, sprawl index, energy.
 Updates metrics_history in the model properties each step.
 """
 
@@ -9,31 +9,65 @@ Updates metrics_history in the model properties each step.
 Compute and store current KPIs.
 Uses fractional LandMix data for land use counts — a cell contributes
 its RESIDENTIAL/SHOP fraction rather than a binary 1/0.
+
+Energy tracking: computes per-mode transport energy consumption using
+scientific constants from SimConfig (kWh per passenger-km).
+Round-trip commute (×2) for each agent.
 """
 function collect_metrics!(model)
     grid = model.zone_grid
     transit = model.transit
     history = model.metrics_history
+    cfg = model.config
 
-    # Population and mode split: single pass over all residents
+    # Population, mode split, and energy: single pass over all residents
     pop = 0
     total_commute = 0.0
     total_sat = 0.0
     mode_car = 0
     mode_bus = 0
     mode_walk = 0
+    mode_cycle = 0
+    mode_train = 0
+
+    # Energy accumulators (kWh per step)
+    energy_walk = 0.0
+    energy_cycle = 0.0
+    energy_car = 0.0
+    energy_bus = 0.0
+    energy_train = 0.0
 
     for a in allagents(model)
         a isa Resident || continue
         pop += 1
         total_commute += a.commute_time
         total_sat += a.satisfaction
+
+        # Round-trip commute distance (local, from graph shortest path)
+        d_round = a.cached_commute_km * 2.0
+
         if a.commute_mode == :car
             mode_car += 1
+            energy_car += d_round * cfg.energy_car
         elseif a.commute_mode == :bus
             mode_bus += 1
+            energy_bus += d_round * cfg.energy_bus
+        elseif a.commute_mode == :cycle
+            mode_cycle += 1
+            energy_cycle += d_round * cfg.energy_cycle
+        elseif a.commute_mode == :train
+            mode_train += 1
+            # Train distance: use shortest external city car_time_min × 40 km/h
+            # (cached_commute_km is local grid distance, not the actual train trip)
+            train_km = 20.0  # default fallback
+            for city in cfg.external_cities
+                city.train_time_min === nothing && continue
+                train_km = min(train_km, city.car_time_min * 40.0 / 60.0)
+            end
+            energy_train += (train_km * 2.0) * cfg.energy_train
         else  # :walk
             mode_walk += 1
+            energy_walk += d_round * cfg.energy_walk
         end
     end
 
@@ -44,14 +78,31 @@ function collect_metrics!(model)
     # Transit ridership
     push!(history[:transit_ridership], transit.total_ridership)
 
-    # Average satisfaction (already computed above)
+    # Average satisfaction
     avg_sat = pop > 0 ? total_sat / pop : 0.0
     push!(history[:avg_satisfaction], avg_sat)
 
-    # Mode split: fraction of residents using each mode
+    # Mode split counts
     push!(history[:mode_car], Float64(mode_car))
     push!(history[:mode_bus], Float64(mode_bus))
     push!(history[:mode_walk], Float64(mode_walk))
+    push!(history[:mode_cycle], Float64(mode_cycle))
+    push!(history[:mode_train], Float64(mode_train))
+
+    # Energy metrics (kWh per step)
+    energy_total = energy_walk + energy_cycle + energy_car + energy_bus + energy_train
+    energy_per_capita = pop > 0 ? energy_total / pop : 0.0
+    push!(history[:energy_total], energy_total)
+    push!(history[:energy_per_capita], energy_per_capita)
+    push!(history[:energy_car], energy_car)
+    push!(history[:energy_bus], energy_bus)
+    push!(history[:energy_train], energy_train)
+    # Transit = bus + train
+    push!(history[:energy_transit], energy_bus + energy_train)
+    push!(history[:energy_walk], energy_walk)
+    push!(history[:energy_cycle], energy_cycle)
+    # Active = walk + cycle (human-powered or e-assist)
+    push!(history[:energy_active], energy_walk + energy_cycle)
 
     # Sprawl index: fraction of developed land in outer ring (>3km from center)
     # Uses fractional LandMix: a cell is "developed" proportional to its

@@ -1,17 +1,45 @@
 """
-Simulation configuration. Reads coordinates from .env file.
+Simulation configuration. Reads location parameters from YAML config files
+in `config/<location>.yml`.
 """
 
-using DotEnv
+using YAML
+
+"""
+    ExternalCity
+
+An external employment center reachable from the simulation area.
+Used to model inter-city commuting (e.g. Pobiedziska residents working
+in Poznań). Data from GUS (Central Statistical Office of Poland)
+population data and PKP/Koleje Wielkopolskie timetables.
+
+`train_time_min = nothing` means no direct train — car access only.
+"""
+struct ExternalCity
+    name::String
+    population::Int
+    jobs::Int
+    train_time_min::Union{Float64, Nothing}  # nothing = no train connection
+    car_time_min::Float64
+end
 
 """
     SimConfig
 
-Global simulation parameters. Center coordinates and area size come from .env
-so they're not committed to version control.
+Global simulation parameters. Center coordinates and area size come from
+per-location YAML config files in `config/`.
+
+- `location_key`: file-safe identifier used for data caching and output paths
+  (e.g. "pobiedziska", "gorowo-ilawieckie")
+- `location_name`: human-readable display name from YAML, may contain
+  diacritics and spaces (e.g. "Górowo Iławieckie")
 """
 Base.@kwdef mutable struct SimConfig
-    # Map center (from .env)
+    # Location identity
+    location_key::String = "pobiedziska"    # file-safe key (YAML filename stem)
+    location_name::String = "Pobiedziska"   # display name (from YAML `name` field)
+
+    # Map center (from config YAML)
     center_lat::Float64 = 52.4747
     center_lon::Float64 = 17.2872
     area_size_km::Float64 = 10.0
@@ -61,20 +89,90 @@ Base.@kwdef mutable struct SimConfig
     bus_f_max::Float64 = 20.0         # max frequency (trips/day)
     bus_cost_per_trip_km::Float64 = 15.0  # PLN per trip-km
     max_candidate_routes::Int = 15
+
+    # School proximity weight (opt-in, default 0 — satisfaction formula unchanged)
+    # When enabled (w_school > 0), represents households with children.
+    # School utility: 1 - clamp(d_nearest_school_km / 3.0, 0, 1)
+    # 3 km = maximum acceptable school distance (Polish gmina guidelines)
+    w_school::Float64 = 0.0
+
+    # External employment centers (populated from YAML external_cities section)
+    external_cities::Vector{ExternalCity} = ExternalCity[]
+
+    # Cycling
+    # E-bike default: Poland's e-bike adoption growing fast (GUS 2023: 12% of new bike sales).
+    # For forward-looking sustainability model, e-bike represents realistic cycling ceiling.
+    cycle_speed_kmh::Float64 = 15.0    # e-bike average speed in urban setting with stops
+    cycle_max_min::Float64 = 30.0      # max acceptable cycling commute (minutes)
+    cycle_preference::Float64 = 0.3    # fraction of population willing to cycle (age/fitness)
+
+    # Energy per transport mode (kWh per passenger-km)
+    # Sources cited in comments below. All values are "well-to-wheel" (grid electricity for EVs).
+    #
+    # Walk: Ainsworth et al. (2011) "Compendium of Physical Activities"
+    #   Medicine & Science in Sports & Exercise 43(8):1575-1581
+    #   MET 3.5 for walking 5 km/h → ~70 kcal/km → 0.05 kWh/km net above BMR
+    energy_walk::Float64 = 0.05
+    #
+    # E-bike: Fishman & Cherry (2016) "E-bikes in the Mainstream"
+    #   Transport Reviews 36(1):72-91. Battery: 0.5-1.5 kWh/100km
+    energy_cycle::Float64 = 0.01
+    #
+    # EV car: Messagie (2014) "Life Cycle Analysis of Climate Impact of EVs"
+    #   Transport & Environment. Updated with ADAC 2023 real-world EV tests.
+    #   Polish car mix (VW ID.3: 16.7, Hyundai Kona: 18.2 kWh/100km)
+    energy_car::Float64 = 0.18
+    #
+    # Electric bus: Gallet et al. (2018) "Estimation of energy demand of electric buses"
+    #   Applied Energy 230:1314-1325. ~1.0 kWh/km vehicle ÷ 25 avg passengers
+    energy_bus::Float64 = 0.04
+    #
+    # Regional train: González-Gil et al. (2014) "Systems approach to reduce rail energy"
+    #   Energy Conversion & Management 80:509-524. Confirmed by UTK Poland 2023:
+    #   EN76 Impuls ~4 kWh/km ÷ 80 avg passengers
+    energy_train::Float64 = 0.05
 end
 
 """
-    load_config(env_path=".env") -> SimConfig
+    load_config(location::String="pobiedziska") -> SimConfig
 
-Load config, overriding center coordinates from .env if the file exists.
+Load config from `config/<location>.yml`, falling back to defaults if missing.
+The YAML file can override: name, center_lat, center_lon, area_size_km.
+
+The `location` argument becomes `location_key` (used for file paths/caching).
+The YAML `name` field becomes `location_name` (used for display/titles).
 """
-function load_config(env_path::String=joinpath(@__DIR__, "..", "..", ".env"))
-    cfg = SimConfig()
-    if isfile(env_path)
-        env = DotEnv.config(env_path)
-        haskey(env, "CENTER_LAT") && (cfg.center_lat = parse(Float64, env["CENTER_LAT"]))
-        haskey(env, "CENTER_LON") && (cfg.center_lon = parse(Float64, env["CENTER_LON"]))
-        haskey(env, "AREA_SIZE_KM") && (cfg.area_size_km = parse(Float64, env["AREA_SIZE_KM"]))
+function load_config(location::String="pobiedziska")
+    cfg = SimConfig(location_key = location, location_name = location)
+    config_path = joinpath(@__DIR__, "..", "..", "config", "$(location).yml")
+
+    if isfile(config_path)
+        data = YAML.load_file(config_path)
+        haskey(data, "name") && (cfg.location_name = data["name"])
+        haskey(data, "center_lat") && (cfg.center_lat = Float64(data["center_lat"]))
+        haskey(data, "center_lon") && (cfg.center_lon = Float64(data["center_lon"]))
+        haskey(data, "area_size_km") && (cfg.area_size_km = Float64(data["area_size_km"]))
+
+        # Parse external employment centers
+        if haskey(data, "external_cities")
+            cities = ExternalCity[]
+            for c in data["external_cities"]
+                # YAML null (~) parses as `nothing` — means no train connection
+                train = get(c, "train_time_min", nothing)
+                train_val = train === nothing ? nothing : Float64(train)
+                push!(cities, ExternalCity(
+                    get(c, "name", ""),
+                    get(c, "population", 0),
+                    get(c, "jobs", 0),
+                    train_val,
+                    Float64(get(c, "car_time_min", 60)),
+                ))
+            end
+            cfg.external_cities = cities
+        end
+    else
+        @warn "Config file not found, using defaults" path=config_path
     end
+
     return cfg
 end

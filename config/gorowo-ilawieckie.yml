@@ -1,0 +1,23 @@
+name: "Górowo Iławieckie"
+center_lat: 54.28437
+center_lon: 20.49407
+area_size_km: 10
+
+# External employment centers — remote northeastern Poland
+# Sources: GUS 2023 population data, PKP timetables
+external_cities:
+  - name: Bartoszyce
+    population: 23000
+    jobs: 9000
+    train_time_min: 15  # PKP: Górowo Iławieckie → Bartoszyce
+    car_time_min: 15    # ~15 km
+  - name: Lidzbark Warmiński
+    population: 16000
+    jobs: 6000
+    train_time_min: ~   # no direct train — bus/car only
+    car_time_min: 25    # ~25 km
+  - name: Olsztyn
+    population: 170000
+    jobs: 80000
+    train_time_min: 90  # Górowo → Bartoszyce → Olsztyn
+    car_time_min: 75    # ~75 km

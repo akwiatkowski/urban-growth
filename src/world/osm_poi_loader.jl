@@ -86,13 +86,13 @@ end
 """
     download_poi_data(cfg::SimConfig) -> Vector{POI}
 
-Download POIs from Overpass API, cache to `data/pobiedziska_pois.json`.
+Download POIs from Overpass API, cache to `data/<location_key>_pois.json`.
 On subsequent runs, loads from cache.
 """
 function download_poi_data(cfg::SimConfig)
     data_dir = joinpath(@__DIR__, "..", "..", "data")
     mkpath(data_dir)
-    poi_path = joinpath(data_dir, "pobiedziska_pois.json")
+    poi_path = joinpath(data_dir, "$(cfg.location_key)_pois.json")
 
     if isfile(poi_path)
         @info "Using cached POI data" path=poi_path
@@ -109,7 +109,9 @@ function download_poi_data(cfg::SimConfig)
     encoded_query = _urlencode(query)
     url = "https://overpass-api.de/api/interpreter?data=" * encoded_query
 
-    Downloads.download(url, poi_path; timeout=120)
+    _retry_overpass() do
+        Downloads.download(url, poi_path; timeout=120)
+    end
 
     @info "POI data downloaded" path=poi_path
     return parse_overpass_response(poi_path)

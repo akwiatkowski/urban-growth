@@ -30,8 +30,14 @@ function run_dashboard(model; speed::Float64=0.3)
     # Create base figure and map (sets up 85/15 column layout)
     fig, ax = create_map_figure(model)
 
+    # Geographic features: background layer (forests, water polygons — behind land overlay)
+    draw_geo_features!(ax, model.map_features; layer=:background)
+
     # Land use overlay (RGBA blended from LandMix fractions)
     land_colors = setup_land_overlay!(ax, model)
+
+    # Geographic features: midground layer (railways, waterways, stations, schools)
+    draw_geo_features!(ax, model.map_features; layer=:midground)
 
     # Agent scatter plots
     res_lats, res_lons, biz_lats, biz_lons = setup_agent_observables(model)
@@ -44,6 +50,9 @@ function run_dashboard(model; speed::Float64=0.3)
 
     # Draw initial bus routes (with perpendicular offsets on shared segments)
     draw_bus_routes!(ax, model)
+
+    # Geographic features: foreground layer (place names, road labels — on top)
+    draw_geo_features!(ax, model.map_features; layer=:foreground)
 
     # Compact metrics sidebar (right column)
     metrics_obs, sidebar = setup_metrics_panel!(fig, model)
@@ -128,7 +137,7 @@ function run_dashboard(model; speed::Float64=0.3)
     end
 
     # Display with a descriptive window title
-    screen = display(GLMakie.Screen(title = "Pobiedziska Urban Growth ABM"), fig)
+    screen = display(GLMakie.Screen(title = "$(model.config.location_name) Urban Growth ABM"), fig)
     @info "Dashboard launched. Use Play/Pause, Step, or Run 100 buttons."
 
     # Animation loop

@@ -1,20 +1,60 @@
 """
 Download and parse OSM data for the simulation area using LightOSM.jl.
 Provides drive and walk network graphs.
+
+All downloads go through the Overpass API which enforces rate limits.
+The `_retry_overpass` helper retries on HTTP 429 with exponential backoff.
 """
 
 using LightOSM
+
+# ── Retry helper ──────────────────────────────────────────────────────────────
+
+"""
+    _retry_overpass(f; max_retries=5, base_delay=30.0)
+
+Execute `f()` with retry on HTTP 429 (Too Many Requests) and other transient
+errors from the Overpass API. Uses exponential backoff starting at `base_delay`
+seconds, doubling each attempt.
+
+Overpass API public instances enforce per-IP rate limits. When multiple
+downloads happen in sequence (drive, walk, buildings, POIs), the later
+requests often hit the limit. Retrying with backoff handles this gracefully.
+"""
+function _retry_overpass(f::Function; max_retries::Int=5, base_delay::Float64=30.0)
+    for attempt in 1:max_retries
+        try
+            return f()
+        catch e
+            # Check if it's a rate limit (429) or server overload (503)
+            err_msg = string(e)
+            is_rate_limit = occursin("429", err_msg) || occursin("Too Many Requests", err_msg)
+            is_overloaded = occursin("503", err_msg) || occursin("504", err_msg) ||
+                            occursin("Service Unavailable", err_msg)
+
+            if (is_rate_limit || is_overloaded) && attempt < max_retries
+                delay = base_delay * 2.0^(attempt - 1)  # 30s, 60s, 120s, 240s
+                @warn "Overpass API rate limited, retrying..." attempt=attempt max=max_retries delay_s=delay
+                sleep(delay)
+            else
+                rethrow()
+            end
+        end
+    end
+end
+
+# ── Drive network ─────────────────────────────────────────────────────────────
 
 """
     download_osm_data(cfg::SimConfig) -> String
 
 Download OSM drive network data for the area centered on (center_lat, center_lon).
-Returns the path to the downloaded .json file.
+Returns the path to the downloaded .json file. Retries on HTTP 429.
 """
 function download_osm_data(cfg::SimConfig)
     data_dir = joinpath(@__DIR__, "..", "..", "data")
     mkpath(data_dir)
-    osm_path = joinpath(data_dir, "pobiedziska.json")
+    osm_path = joinpath(data_dir, "$(cfg.location_key).json")
 
     if isfile(osm_path)
         @info "Using cached OSM data" path=osm_path
@@ -30,32 +70,36 @@ function download_osm_data(cfg::SimConfig)
 
     @info "Downloading OSM drive network..." center=(cfg.center_lat, cfg.center_lon) size_km=cfg.area_size_km
 
-    download_osm_network(
-        :bbox;
-        minlat = cfg.center_lat - dlat,
-        maxlat = cfg.center_lat + dlat,
-        minlon = cfg.center_lon - dlon,
-        maxlon = cfg.center_lon + dlon,
-        network_type = :drive,
-        save_to_file_location = osm_path
-    )
+    _retry_overpass() do
+        download_osm_network(
+            :bbox;
+            minlat = cfg.center_lat - dlat,
+            maxlat = cfg.center_lat + dlat,
+            minlon = cfg.center_lon - dlon,
+            maxlon = cfg.center_lon + dlon,
+            network_type = :drive,
+            save_to_file_location = osm_path
+        )
+    end
 
     @info "OSM drive data downloaded" path=osm_path
     return osm_path
 end
 
+# ── Walk network ──────────────────────────────────────────────────────────────
+
 """
     download_walk_network(cfg::SimConfig) -> String
 
 Download OSM walk network data for the simulation area.
-Returns the path to the downloaded .json file.
+Returns the path to the downloaded .json file. Retries on HTTP 429.
 Separate from drive network because walk network includes footpaths,
 pedestrian streets, and paths excluded from drive network.
 """
 function download_walk_network(cfg::SimConfig)
     data_dir = joinpath(@__DIR__, "..", "..", "data")
     mkpath(data_dir)
-    walk_path = joinpath(data_dir, "pobiedziska_walk.json")
+    walk_path = joinpath(data_dir, "$(cfg.location_key)_walk.json")
 
     if isfile(walk_path)
         @info "Using cached walk network" path=walk_path
@@ -68,19 +112,23 @@ function download_walk_network(cfg::SimConfig)
 
     @info "Downloading OSM walk network..."
 
-    download_osm_network(
-        :bbox;
-        minlat = cfg.center_lat - dlat,
-        maxlat = cfg.center_lat + dlat,
-        minlon = cfg.center_lon - dlon,
-        maxlon = cfg.center_lon + dlon,
-        network_type = :walk,
-        save_to_file_location = walk_path
-    )
+    _retry_overpass() do
+        download_osm_network(
+            :bbox;
+            minlat = cfg.center_lat - dlat,
+            maxlat = cfg.center_lat + dlat,
+            minlon = cfg.center_lon - dlon,
+            maxlon = cfg.center_lon + dlon,
+            network_type = :walk,
+            save_to_file_location = walk_path
+        )
+    end
 
     @info "Walk network downloaded" path=walk_path
     return walk_path
 end
+
+# ── Graph loading ─────────────────────────────────────────────────────────────
 
 """
     load_osm_graph(osm_path::String)
@@ -113,6 +161,8 @@ function get_osm_bounds(cfg::SimConfig)
         cfg.center_lon + dlon
     )
 end
+
+# ── Graph algorithms ──────────────────────────────────────────────────────────
 
 """
     graph_distance_km(osm_graph, node_id_a::Int, node_id_b::Int) -> Float64

@@ -20,7 +20,8 @@ function export_all(model, osm_graph; base_dir::String="output")
     timestamp = Dates.format(now(), "yyyymmdd_HHMMSS")
     step = model.step_count
     step_padded = lpad(step, 6, '0')
-    output_dir = joinpath(base_dir, "$(timestamp)-$(step_padded)")
+    # Output organized by location: output/<location_key>/<timestamp>-<step>/
+    output_dir = joinpath(base_dir, model.config.location_key, "$(timestamp)-$(step_padded)")
     mkpath(output_dir)
 
     @info "Exporting simulation results" output_dir=output_dir step=step

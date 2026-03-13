@@ -18,9 +18,12 @@ end
     BusRoute
 
 A bus route connecting a sequence of stops along the road network.
+`name` is a human-readable route name derived from notable stops
+(e.g. "Centrum → Szkoła → Stacja PKP").
 """
 mutable struct BusRoute
     id::Int
+    name::String              # Human-readable route name from notable stops
     stops::Vector{BusStop}
     path_nodes::Vector{Int}   # Full path of OSM nodes between stops
     frequency::Float64        # Trips per day

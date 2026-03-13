@@ -24,7 +24,7 @@ function export_report(model, output_dir)
     io = IOBuffer()
 
     # Header
-    println(io, "# Urban Growth Simulation Report: Pobiedziska")
+    println(io, "# Urban Growth Simulation Report: $(cfg.location_name)")
     println(io)
     println(io, "*Generated: $(Dates.format(now(), "yyyy-mm-dd HH:MM:SS"))*")
     println(io)
@@ -76,13 +76,14 @@ function export_report(model, output_dir)
     # Route Performance Table
     println(io, "### Route Performance")
     println(io)
-    println(io, "| Route | Distance (km) | Frequency | Ridership | Cost/Trip (PLN) | ROI (riders/PLN) |")
-    println(io, "|-------|---------------|-----------|-----------|-----------------|------------------|")
+    println(io, "| Route | Name | Distance (km) | Frequency | Ridership | Cost/Trip (PLN) | ROI (riders/PLN) |")
+    println(io, "|-------|------|---------------|-----------|-----------|-----------------|------------------|")
     for route in transit.routes
         route.active || continue
         dist = round(route_distance_km(route, osm_graph), digits=1)
         roi = route.cost_per_trip > 0 ? round(route.ridership / route.cost_per_trip, digits=1) : 0.0
-        println(io, "| $(route.id) | $dist | $(round(route.frequency, digits=1)) | $(round(Int, route.ridership)) | $(round(route.cost_per_trip, digits=1)) | $roi |")
+        rname = isempty(route.name) ? "—" : route.name
+        println(io, "| $(route.id) | $rname | $dist | $(round(route.frequency, digits=1)) | $(round(Int, route.ridership)) | $(round(route.cost_per_trip, digits=1)) | $roi |")
     end
     println(io)
 
@@ -153,14 +154,18 @@ function export_report(model, output_dir)
     println(io)
     if n > 0 && haskey(history, :mode_car)
         car = round(Int, history[:mode_car][end])
+        train = round(Int, haskey(history, :mode_train) ? history[:mode_train][end] : 0.0)
         bus = round(Int, history[:mode_bus][end])
+        cycle = round(Int, haskey(history, :mode_cycle) ? history[:mode_cycle][end] : 0.0)
         walk = round(Int, history[:mode_walk][end])
-        total = car + bus + walk
+        total = car + train + bus + cycle + walk
         if total > 0
             println(io, "| Mode | Count | Share |")
             println(io, "|------|-------|-------|")
             println(io, "| Car | $car | $(round(car/total*100, digits=1))% |")
+            println(io, "| Train | $train | $(round(train/total*100, digits=1))% |")
             println(io, "| Bus | $bus | $(round(bus/total*100, digits=1))% |")
+            println(io, "| Cycle | $cycle | $(round(cycle/total*100, digits=1))% |")
             println(io, "| Walk | $walk | $(round(walk/total*100, digits=1))% |")
             println(io)
         end
@@ -168,6 +173,49 @@ function export_report(model, output_dir)
     println(io, "![Mode Split](charts/mode_split.svg)")
     println(io)
     println(io, "![Commute Trend](charts/commute_trend.svg)")
+    println(io)
+
+    # Energy Analysis
+    println(io, "## Energy Analysis")
+    println(io)
+    if n > 0 && haskey(history, :energy_total)
+        e_total = round(history[:energy_total][end], digits=1)
+        e_per_cap = round(history[:energy_per_capita][end], digits=3)
+        e_car_val = round(history[:energy_car][end], digits=1)
+        e_transit = round(history[:energy_transit][end], digits=1)
+        e_active = round(history[:energy_active][end], digits=1)
+
+        # CO2 equivalent: Polish grid 2023 emission factor ~0.623 kg CO2/kWh (URE data)
+        co2_factor = 0.623  # kg CO2 per kWh
+        co2_total = round(e_total * co2_factor, digits=1)
+        pop_end = round(Int, history[:population][end])
+        co2_per_cap = pop_end > 0 ? round(co2_total / pop_end, digits=3) : 0.0
+
+        e_bus_val = round(haskey(history, :energy_bus) ? history[:energy_bus][end] : 0.0, digits=1)
+        e_train_val = round(haskey(history, :energy_train) ? history[:energy_train][end] : 0.0, digits=1)
+        e_cycle_val = round(haskey(history, :energy_cycle) ? history[:energy_cycle][end] : 0.0, digits=2)
+        e_walk_val = round(haskey(history, :energy_walk) ? history[:energy_walk][end] : 0.0, digits=2)
+
+        println(io, "### Per-Mode Energy (Final Step)")
+        println(io)
+        println(io, "| Mode | kWh (step) | kWh/capita | kWh/pass-km |")
+        println(io, "|------|-----------|------------|-------------|")
+        println(io, "| Car (EV) | $e_car_val | $(pop_end > 0 ? round(e_car_val / pop_end, digits=3) : 0.0) | $(cfg.energy_car) |")
+        println(io, "| Bus (electric) | $e_bus_val | $(pop_end > 0 ? round(e_bus_val / pop_end, digits=3) : 0.0) | $(cfg.energy_bus) |")
+        println(io, "| Train (regional) | $e_train_val | $(pop_end > 0 ? round(e_train_val / pop_end, digits=3) : 0.0) | $(cfg.energy_train) |")
+        println(io, "| Cycle (e-bike) | $e_cycle_val | — | $(cfg.energy_cycle) |")
+        println(io, "| Walk | $e_walk_val | — | $(cfg.energy_walk) |")
+        println(io)
+
+        println(io, "### CO₂ Equivalent")
+        println(io)
+        println(io, "- Grid emission factor: $(co2_factor) kg CO₂/kWh (URE Poland 2023)")
+        println(io, "- Total CO₂ (final step): $(co2_total) kg")
+        println(io, "- CO₂ per capita: $(co2_per_cap) kg/step")
+        println(io, "- Energy per capita: $(e_per_cap) kWh/step")
+        println(io)
+    end
+    println(io, "![Energy Trend](charts/energy_trend.svg)")
     println(io)
 
     # Transit ROI Ranking

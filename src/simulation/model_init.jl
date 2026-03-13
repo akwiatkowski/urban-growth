@@ -6,7 +6,7 @@ using Agents
 using Random
 
 """
-    initialize_model(; seed=42, cfg=nothing) -> AgentBasedModel
+    initialize_model(; seed=42, cfg=nothing, location="pobiedziska") -> AgentBasedModel
 
 Build the complete simulation model:
 1. Load OSM data → create OpenStreetMapSpace
@@ -16,12 +16,16 @@ Build the complete simulation model:
 5. Place agents using gravity OD model
 6. Compute graph-based commute distances
 7. Initialize land values and transit system
+
+The `location` parameter selects which `config/<location>.yml` to load.
+Ignored if `cfg` is provided explicitly.
 """
-function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
+function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
+                            location::String="pobiedziska")
     rng = Random.MersenneTwister(seed)
 
     if cfg === nothing
-        cfg = load_config()
+        cfg = load_config(location)
     end
 
     # Download/load OSM data
@@ -55,6 +59,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
             :osm_graph_walk => osm_graph_walk,
             :spatial_index => nothing,      # set after grid creation
             :gpu_state => nothing,         # set if Metal GPU available
+            :map_features => MapFeatures(),   # geographic features (water, forests, railways, etc.)
             :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
             :work_cells => Tuple{Int,Int}[],         # cached, rebuilt on transitions
             :metrics_history => Dict{Symbol, Vector{Float64}}(
@@ -69,9 +74,24 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing)
                 :mode_car => Float64[],
                 :mode_bus => Float64[],
                 :mode_walk => Float64[],
+                :mode_cycle => Float64[],
+                :mode_train => Float64[],
+                :energy_total => Float64[],
+                :energy_per_capita => Float64[],
+                :energy_car => Float64[],
+                :energy_bus => Float64[],
+                :energy_train => Float64[],
+                :energy_transit => Float64[],
+                :energy_walk => Float64[],
+                :energy_cycle => Float64[],
+                :energy_active => Float64[],
             ),
         )
     )
+
+    # Download comprehensive geographic features (water, forests, railways, etc.)
+    features = download_map_features(cfg)
+    model.map_features = features
 
     # Create zone grid (building data + POIs loaded inside)
     grid = create_zone_grid(cfg, osm_graph_drive)

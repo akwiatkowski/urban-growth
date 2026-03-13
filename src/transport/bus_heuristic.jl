@@ -91,9 +91,19 @@ function generate_candidate_routes(model)
         stops = place_stops_on_path(path_nodes, osm_graph, grid, model, cfg)
         length(stops) < 2 && continue
 
+        # Enrich stop names with nearby landmarks from MapFeatures
+        map_features = model.map_features
+        stops = [BusStop(s.node_id, s.lat, s.lon,
+                         name_stop(s.lat, s.lon, map_features, s.name))
+                 for s in stops]
+
+        # Build human-readable route name from notable stops
+        route_name = _build_route_name(stops)
+
         # Compute route cost from real road distance
         route = BusRoute(
             length(candidates) + 1,
+            route_name,
             stops,
             path_nodes,
             cfg.bus_f_min,
@@ -273,6 +283,76 @@ function place_stops_on_path(path_nodes::Vector{Int}, osm_graph, grid, model, cf
     end
 
     return stops
+end
+
+"""
+    name_stop(lat, lon, map_features::MapFeatures, fallback::String) -> String
+
+Enrich a bus stop name with the nearest named feature from MapFeatures.
+Searches PointFeatures (schools, stations, churches) and PlaceLabels
+(town/village names) within 200m. Returns `fallback` if no named
+feature is found nearby.
+
+Priority: PointFeatures first (more specific), then PlaceLabels.
+"""
+function name_stop(lat::Float64, lon::Float64, map_features::MapFeatures,
+                   fallback::String)
+    best_name = fallback
+    best_dist = 200.0  # meters
+
+    # Search PointFeatures (schools, stations, churches, hospitals)
+    for pf in map_features.points
+        pf.feature_type == :bus_stop && continue  # skip existing OSM bus stops
+        isempty(pf.name) && continue
+        d_m = haversine_km(lat, lon, pf.lat, pf.lon) * 1000.0
+        if d_m < best_dist
+            best_dist = d_m
+            best_name = pf.name
+        end
+    end
+
+    # Also check PlaceLabels (town/village names) — only if no PointFeature found
+    if best_name == fallback
+        for pl in map_features.places
+            isempty(pl.name) && continue
+            d_m = haversine_km(lat, lon, pl.lat, pl.lon) * 1000.0
+            if d_m < best_dist
+                best_dist = d_m
+                best_name = pl.name
+            end
+        end
+    end
+
+    return best_name
+end
+
+"""
+    _build_route_name(stops::Vector{BusStop}) -> String
+
+Build a human-readable route name from the first and last stop names.
+If any notable intermediate stop exists (school, station in name),
+include it. Format: "First → Last" or "First → Notable → Last".
+"""
+function _build_route_name(stops::Vector{BusStop})
+    isempty(stops) && return "Route"
+    length(stops) == 1 && return stops[1].name
+
+    first_name = stops[1].name
+    last_name = stops[end].name
+
+    # Look for a notable intermediate stop (school, stacja, kościół in name)
+    notable_keywords = ("szkoł", "stacj", "kościół", "szpital", "dworzec",
+                        "school", "station", "church", "hospital")
+    for i in 2:length(stops)-1
+        sname = lowercase(stops[i].name)
+        for kw in notable_keywords
+            if occursin(kw, sname)
+                return "$(first_name) → $(stops[i].name) → $(last_name)"
+            end
+        end
+    end
+
+    return "$(first_name) → $(last_name)"
 end
 
 """

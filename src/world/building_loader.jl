@@ -1,6 +1,6 @@
 """
 Load OSM building footprints and derive mixed land use, population, and
-employment from real building data for the Pobiedziska area.
+employment from real building data for the simulation area.
 """
 
 using LightOSM
@@ -12,12 +12,12 @@ using LightOSM
 
 Download OSM building polygons for the simulation bounding box via
 `LightOSM.buildings_from_download(:bbox; ...)`. Caches raw data to
-`data/pobiedziska_buildings.json` so subsequent runs skip the download.
+`data/<location>_buildings.json` so subsequent runs skip the download.
 """
 function download_building_data(cfg::SimConfig)
     data_dir = joinpath(@__DIR__, "..", "..", "data")
     mkpath(data_dir)
-    buildings_path = joinpath(data_dir, "pobiedziska_buildings.json")
+    buildings_path = joinpath(data_dir, "$(cfg.location_key)_buildings.json")
 
     if isfile(buildings_path)
         @info "Using cached building data" path=buildings_path
@@ -26,17 +26,19 @@ function download_building_data(cfg::SimConfig)
 
     min_lat, max_lat, min_lon, max_lon = get_osm_bounds(cfg)
 
-    @info "Downloading OSM buildings for Pobiedziska area..." bbox=(min_lat, max_lat, min_lon, max_lon)
+    @info "Downloading OSM buildings..." location=cfg.location_name bbox=(min_lat, max_lat, min_lon, max_lon)
 
-    buildings = buildings_from_download(
-        :bbox;
-        minlat = min_lat,
-        maxlat = max_lat,
-        minlon = min_lon,
-        maxlon = max_lon,
-        download_format = :json,
-        save_to_file_location = buildings_path
-    )
+    buildings = _retry_overpass() do
+        buildings_from_download(
+            :bbox;
+            minlat = min_lat,
+            maxlat = max_lat,
+            minlon = min_lon,
+            maxlon = max_lon,
+            download_format = :json,
+            save_to_file_location = buildings_path
+        )
+    end
 
     @info "Downloaded OSM buildings" count=length(buildings) path=buildings_path
     return buildings

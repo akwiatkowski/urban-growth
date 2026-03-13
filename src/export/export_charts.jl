@@ -1,6 +1,7 @@
 """
-Time-series chart exports as individual SVGs.
+Time-series chart exports as SVG+PNG pairs.
 Clean axes, proper labels, gridlines. ~800×500 px each.
+PNG at 2× pixel density for retina displays.
 """
 
 """
@@ -45,7 +46,10 @@ function export_charts(model, output_dir)
     # Land use composition: stacked area
     _export_land_use_chart(charts_dir, history, years)
 
-    @info "Charts exported" dir=charts_dir count=7
+    # Energy composition: stacked area
+    _export_energy_chart(charts_dir, history, years)
+
+    @info "Charts exported" dir=charts_dir count=8
 end
 
 """
@@ -65,19 +69,21 @@ function _export_line_chart(dir, filename, title, xlabel, ylabel,
     )
     lines!(ax, x, y; color = color, linewidth = 2)
 
-    path = joinpath(dir, filename)
-    save(path, fig)
+    path_base = joinpath(dir, splitext(filename)[1])
+    _save_dual(path_base, fig)
 end
 
 """
     _export_mode_split_chart(dir, history, years)
 
-Stacked area chart of commute mode split (car, bus, walk).
+Stacked area chart of commute mode split (car, train, bus, cycle, walk).
 """
 function _export_mode_split_chart(dir, history, years)
     n = length(years)
     car = haskey(history, :mode_car) ? history[:mode_car] : zeros(n)
+    train = haskey(history, :mode_train) ? history[:mode_train] : zeros(n)
     bus = haskey(history, :mode_bus) ? history[:mode_bus] : zeros(n)
+    cycle = haskey(history, :mode_cycle) ? history[:mode_cycle] : zeros(n)
     walk = haskey(history, :mode_walk) ? history[:mode_walk] : zeros(n)
 
     fig = Figure(size = (800, 500), fontsize = 14)
@@ -88,19 +94,22 @@ function _export_mode_split_chart(dir, history, years)
         xgridstyle = :dash, ygridstyle = :dash,
     )
 
-    # Stacked bands: walk on bottom, bus in middle, car on top
+    # Stacked bands: walk on bottom, cycle, bus, train, car on top
     walk_top = walk
-    bus_top = walk .+ bus
-    car_top = walk .+ bus .+ car
+    cycle_top = walk .+ cycle
+    bus_top = walk .+ cycle .+ bus
+    train_top = walk .+ cycle .+ bus .+ train
+    car_top = walk .+ cycle .+ bus .+ train .+ car
 
     band!(ax, years, zeros(n), walk_top; color = (:green3, 0.6), label = "Walk")
-    band!(ax, years, walk_top, bus_top; color = (:dodgerblue, 0.6), label = "Bus")
-    band!(ax, years, bus_top, car_top; color = (:orangered, 0.6), label = "Car")
+    band!(ax, years, walk_top, cycle_top; color = (:limegreen, 0.6), label = "Cycle")
+    band!(ax, years, cycle_top, bus_top; color = (:dodgerblue, 0.6), label = "Bus")
+    band!(ax, years, bus_top, train_top; color = (:purple, 0.6), label = "Train")
+    band!(ax, years, train_top, car_top; color = (:orangered, 0.6), label = "Car")
 
     axislegend(ax, position = :lt)
 
-    path = joinpath(dir, "mode_split.svg")
-    save(path, fig)
+    _save_dual(joinpath(dir, "mode_split"), fig)
 end
 
 """
@@ -128,6 +137,43 @@ function _export_land_use_chart(dir, history, years)
 
     axislegend(ax, position = :lt)
 
-    path = joinpath(dir, "land_use_composition.svg")
-    save(path, fig)
+    _save_dual(joinpath(dir, "land_use_composition"), fig)
+end
+
+"""
+    _export_energy_chart(dir, history, years)
+
+Stacked area chart of transport energy consumption by category:
+- Car (EV): typically dominant
+- Transit (electric bus + train): public transport
+- Active (walk + cycle): near-zero but visible
+
+Shows total kWh per step, making mode shifts visible as area changes.
+"""
+function _export_energy_chart(dir, history, years)
+    n = length(years)
+    e_car = haskey(history, :energy_car) ? history[:energy_car] : zeros(n)
+    e_transit = haskey(history, :energy_transit) ? history[:energy_transit] : zeros(n)
+    e_active = haskey(history, :energy_active) ? history[:energy_active] : zeros(n)
+
+    fig = Figure(size = (800, 500), fontsize = 14)
+    ax = Axis(fig[1, 1],
+        title = "Transport Energy Consumption", titlesize = 18,
+        xlabel = "Year", ylabel = "kWh per step",
+        xgridvisible = true, ygridvisible = true,
+        xgridstyle = :dash, ygridstyle = :dash,
+    )
+
+    # Stacked bands: active on bottom, transit, car on top
+    active_top = e_active
+    transit_top = e_active .+ e_transit
+    car_top = e_active .+ e_transit .+ e_car
+
+    band!(ax, years, zeros(n), active_top; color = (:green3, 0.6), label = "Active (walk+cycle)")
+    band!(ax, years, active_top, transit_top; color = (:dodgerblue, 0.6), label = "Transit (bus+train)")
+    band!(ax, years, transit_top, car_top; color = (:orangered, 0.6), label = "Car (EV)")
+
+    axislegend(ax, position = :lt)
+
+    _save_dual(joinpath(dir, "energy_trend"), fig)
 end

@@ -32,7 +32,7 @@ function create_map_figure(model)
     min_lat, max_lat, min_lon, max_lon = UrbanGrowth.get_osm_bounds(cfg)
 
     ax = Axis(fig[1, 1],
-        title = "Pobiedziska Urban Growth",
+        title = "$(model.config.location_name) Urban Growth",
         titlesize = 14,
         xticklabelsize = 9, yticklabelsize = 9,
         # Square axis — the 10km × 10km area is a geographic square.
@@ -44,7 +44,7 @@ function create_map_figure(model)
     ylims!(ax, min_lat, max_lat)
 
     # Draw OSM basemap
-    osm_path = joinpath(@__DIR__, "..", "..", "data", "pobiedziska.json")
+    osm_path = joinpath(@__DIR__, "..", "..", "data", "$(model.config.location_key).json")
     osm_graph = graph_from_file(osm_path;
         graph_type = :light,
         weight_type = :distance,
