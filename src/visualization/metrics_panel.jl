@@ -44,13 +44,13 @@ function setup_metrics_panel!(fig, model)
 
     # Mini sparkline chart: population + satisfaction
     ax_spark = Axis(sidebar[3, 1],
-        height = 140, width = Auto(),
-        xlabel = "Step", xlabelsize = 10,
-        xticklabelsize = 9, yticklabelsize = 9,
-        yticksize = 3, xticksize = 3,
+        height = 110, width = Auto(),
+        xlabelsize = 9,
+        xticklabelsize = 8, yticklabelsize = 8,
+        yticksize = 2, xticksize = 2,
     )
     hideydecorations!(ax_spark, ticks = false, ticklabels = false)
-    hidexdecorations!(ax_spark, ticks = false, ticklabels = false, label = false)
+    hidexdecorations!(ax_spark, ticks = false, ticklabels = false)
 
     obs[:pop_line] = Observable(Point2f[])
     obs[:sat_line] = Observable(Point2f[])

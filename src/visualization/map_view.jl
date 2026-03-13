@@ -18,17 +18,22 @@ Layout: 85% map + 15% sidebar, controls at bottom.
 function create_map_figure(model)
     cfg = model.config
 
-    fig = Figure(size = (1600, 1000), fontsize = 14)
+    fig = Figure(size = (1920, 1080), fontsize = 13)
 
-    # Main map axis — occupies most of the figure
+    # Main map axis — fills as much space as possible
+    min_lat, max_lat, min_lon, max_lon = UrbanGrowth.get_osm_bounds(cfg)
+    # Geographic aspect: at this latitude, 1° lon ≈ cos(lat) × 1° lat in real distance
+    geo_aspect = (max_lon - min_lon) * cosd(cfg.center_lat) / (max_lat - min_lat)
+
     ax = Axis(fig[1, 1],
         title = "Pobiedziska Urban Growth",
-        titlesize = 16,
-        xlabel = "Longitude", ylabel = "Latitude",
-        xlabelsize = 11, ylabelsize = 11,
-        xticklabelsize = 10, yticklabelsize = 10,
-        aspect = DataAspect()
+        titlesize = 14,
+        xticklabelsize = 9, yticklabelsize = 9,
+        aspect = AxisAspect(geo_aspect),
     )
+    # Set tight limits matching the data extent
+    xlims!(ax, min_lon, max_lon)
+    ylims!(ax, min_lat, max_lat)
 
     # Draw OSM basemap
     osm_path = joinpath(@__DIR__, "..", "..", "data", "pobiedziska.json")

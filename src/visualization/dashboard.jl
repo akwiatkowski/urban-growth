@@ -69,10 +69,9 @@ function run_dashboard(model; speed::Float64=0.3)
         patchsize = (10, 10), padding = (5, 5, 0, 0)
     )
 
-    # Set column/row sizes now that all content exists in both columns
-    colsize!(fig.layout, 1, Relative(0.85))
-    colsize!(fig.layout, 2, Relative(0.15))
-    rowsize!(fig.layout, 2, Fixed(45))
+    # Sidebar gets a fixed narrow width; map takes all remaining space
+    colsize!(fig.layout, 2, Fixed(170))
+    rowsize!(fig.layout, 2, Fixed(40))
 
     # Step function: advance one step and update all visuals
     function do_step!()

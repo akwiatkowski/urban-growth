@@ -496,9 +496,8 @@ using UrbanGrowth
 
         # Layout sizing — this was the bug: colsize! on column 2 before
         # content existed there. Now content is in both columns, so this must work.
-        colsize!(fig.layout, 1, Relative(0.85))
-        colsize!(fig.layout, 2, Relative(0.15))
-        rowsize!(fig.layout, 2, Fixed(45))
+        colsize!(fig.layout, 2, Fixed(170))
+        rowsize!(fig.layout, 2, Fixed(40))
 
         # Update functions should not crash
         update_land_overlay!(land_colors_obs, model.zone_grid)
