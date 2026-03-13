@@ -1,6 +1,10 @@
 """
-Side panel with KPI gauges and time-series mini charts.
-Displays population, commute times, ridership, sprawl index, and satisfaction.
+Compact metrics sidebar for the dashboard.
+
+Stacked vertically in the narrow right column:
+- Step/year counter
+- Population, Avg Commute, Bus Riders, Satisfaction KPI labels
+- One mini sparkline chart (population + satisfaction)
 """
 
 using GLMakie
@@ -9,91 +13,128 @@ using UrbanGrowth
 """
     setup_metrics_panel!(fig, model) -> Dict{Symbol, Observable}
 
-Create the right-side metrics panel with KPI displays and time-series axes.
+Create the compact sidebar metrics panel at `fig[1, 2]`.
 Returns a dict of Observables for dynamic updates.
 """
 function setup_metrics_panel!(fig, model)
     obs = Dict{Symbol, Any}()
 
-    # Current step / year display
-    obs[:step_label] = Observable("Step: 0 | Year: 0.0")
-    Label(fig[0, 4:5], obs[:step_label], fontsize = 16, halign = :center)
+    sidebar = fig[1, 2] = GridLayout()
 
-    # KPI gauges row
-    kpi_grid = fig[1, 4:5] = GridLayout()
+    # Step / year display at top
+    obs[:step_label] = Observable("Step: 0 | Year: 0")
+    Label(sidebar[1, 1], obs[:step_label], fontsize = 12, halign = :center)
 
-    obs[:pop_label] = Observable("Population\n$(model.config.initial_residents)")
-    obs[:commute_label] = Observable("Avg Commute\n0.0 min")
-    obs[:ridership_label] = Observable("Bus Riders\n0")
-    obs[:satisfaction_label] = Observable("Satisfaction\n0.50")
+    # KPI labels stacked vertically with colored values
+    obs[:pop_label] = Observable("$(model.config.initial_residents)")
+    obs[:commute_label] = Observable("0.0 min")
+    obs[:ridership_label] = Observable("0")
+    obs[:satisfaction_label] = Observable("0.50")
+    obs[:sprawl_label] = Observable("0.00")
 
-    Label(kpi_grid[1, 1], obs[:pop_label], fontsize = 13, halign = :center,
-          color = :dodgerblue)
-    Label(kpi_grid[1, 2], obs[:commute_label], fontsize = 13, halign = :center,
-          color = :orangered)
-    Label(kpi_grid[2, 1], obs[:ridership_label], fontsize = 13, halign = :center,
-          color = :green3)
-    Label(kpi_grid[2, 2], obs[:satisfaction_label], fontsize = 13, halign = :center,
-          color = :purple)
+    # Each KPI: small header + larger value
+    kpi_grid = sidebar[2, 1] = GridLayout()
+    rowgap!(kpi_grid, 2)
 
-    # Time-series charts
-    # Population chart
-    ax_pop = Axis(fig[2, 4:5], title = "Population", xlabel = "Step",
-                  ylabel = "Count", height = 150, width = 350)
+    _kpi_row!(kpi_grid, 1, "Population",  obs[:pop_label],         :dodgerblue)
+    _kpi_row!(kpi_grid, 2, "Avg Commute", obs[:commute_label],     :orangered)
+    _kpi_row!(kpi_grid, 3, "Bus Riders",  obs[:ridership_label],   :green3)
+    _kpi_row!(kpi_grid, 4, "Satisfaction", obs[:satisfaction_label], :purple)
+    _kpi_row!(kpi_grid, 5, "Sprawl Idx",  obs[:sprawl_label],      :brown)
+
+    # Mini sparkline chart: population + satisfaction
+    ax_spark = Axis(sidebar[3, 1],
+        height = 140, width = Auto(),
+        xlabel = "Step", xlabelsize = 10,
+        xticklabelsize = 9, yticklabelsize = 9,
+        yticksize = 3, xticksize = 3,
+    )
+    hideydecorations!(ax_spark, ticks = false, ticklabels = false)
+    hidexdecorations!(ax_spark, ticks = false, ticklabels = false, label = false)
+
     obs[:pop_line] = Observable(Point2f[])
-    lines!(ax_pop, obs[:pop_line], color = :dodgerblue, linewidth = 2)
-
-    # Commute + Satisfaction chart
-    ax_cs = Axis(fig[3, 4:5], title = "Commute & Satisfaction", xlabel = "Step",
-                 height = 150, width = 350)
-    obs[:commute_line] = Observable(Point2f[])
     obs[:sat_line] = Observable(Point2f[])
-    lines!(ax_cs, obs[:commute_line], color = :orangered, linewidth = 2, label = "Commute (min)")
-    lines!(ax_cs, obs[:sat_line], color = :purple, linewidth = 2, label = "Satisfaction")
-    axislegend(ax_cs, position = :lt, framevisible = false, labelsize = 10)
+    lines!(ax_spark, obs[:pop_line], color = :dodgerblue, linewidth = 1.5, label = "Pop")
+    lines!(ax_spark, obs[:sat_line], color = :purple, linewidth = 1.5, label = "Sat×k")
+    axislegend(ax_spark, position = :lt, framevisible = false, labelsize = 9, patchsize = (12, 8))
 
     return obs
 end
 
 """
+    _kpi_row!(grid, row, header, value_obs, color)
+
+Add a KPI row: small gray header label + colored value label.
+"""
+function _kpi_row!(grid, row, header::String, value_obs::Observable, color::Symbol)
+    Label(grid[row, 1], header,
+        fontsize = 10, halign = :left, color = :gray50)
+    Label(grid[row, 2], value_obs,
+        fontsize = 13, halign = :right, color = color, font = :bold)
+end
+
+"""
     update_metrics_panel!(obs, model)
 
-Update all KPI labels and time-series data from the model's metrics history.
+Update all KPI labels and sparkline data from the model's metrics history.
 """
 function update_metrics_panel!(obs, model)
     history = model.metrics_history
     step = model.step_count
     year = step / model.config.steps_per_year
 
-    obs[:step_label][] = "Step: $step | Year: $(round(year, digits=1))"
+    obs[:step_label][] = "Step: $step | Year: $(round(Int, year))"
 
     if !isempty(history[:population])
         pop = round(Int, history[:population][end])
-        obs[:pop_label][] = "Population\n$pop"
+        obs[:pop_label][] = _format_number(pop)
     end
 
     if !isempty(history[:avg_commute])
         ct = round(history[:avg_commute][end], digits=1)
-        obs[:commute_label][] = "Avg Commute\n$ct min"
+        obs[:commute_label][] = "$ct min"
     end
 
     if !isempty(history[:transit_ridership])
         rid = round(Int, history[:transit_ridership][end])
-        obs[:ridership_label][] = "Bus Riders\n$rid"
+        obs[:ridership_label][] = _format_number(rid)
     end
 
     if !isempty(history[:avg_satisfaction])
         sat = round(history[:avg_satisfaction][end], digits=2)
-        obs[:satisfaction_label][] = "Satisfaction\n$sat"
+        obs[:satisfaction_label][] = "$sat"
     end
 
-    # Update time-series
+    if !isempty(history[:sprawl_index])
+        si = round(history[:sprawl_index][end], digits=2)
+        obs[:sprawl_label][] = "$si"
+    end
+
+    # Update sparkline: population and satisfaction × scale_factor
+    # Scale satisfaction to same order of magnitude as population for shared axis
     n = length(history[:population])
     if n > 0
         obs[:pop_line][] = [Point2f(i, history[:population][i]) for i in 1:n]
+        # Scale satisfaction (0-1) to population scale
+        pop_scale = maximum(history[:population])
+        obs[:sat_line][] = [Point2f(i, history[:avg_satisfaction][i] * pop_scale)
+                           for i in 1:n]
     end
-    if n > 0
-        obs[:commute_line][] = [Point2f(i, history[:avg_commute][i]) for i in 1:n]
-        obs[:sat_line][] = [Point2f(i, history[:avg_satisfaction][i] * 60) for i in 1:n]
+end
+
+"""
+    _format_number(n::Int) -> String
+
+Format number with thousands separator for readability.
+"""
+function _format_number(n::Int)
+    s = string(abs(n))
+    parts = String[]
+    while length(s) > 3
+        pushfirst!(parts, s[end-2:end])
+        s = s[1:end-3]
     end
+    pushfirst!(parts, s)
+    result = join(parts, ",")
+    return n < 0 ? "-$result" : result
 end

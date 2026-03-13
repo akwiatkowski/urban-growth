@@ -50,9 +50,9 @@
 - [x] Fix: LightOSM weights are in km, not meters (route_distance_km + graph_distance_km)
 
 ## Phase 5: Dashboard — 85% Map
-- [ ] Layout: 85% map + sidebar KPIs + mini chart
-- [ ] Mixed-use RGBA color overlay from LandMix
-- [ ] Compact metrics sidebar
+- [x] Layout: 85% map + 15% sidebar, fixed 45px control bar
+- [x] Mixed-use RGBA color overlay from LandMix (weighted blend of land use colors)
+- [x] Compact metrics sidebar (stacked KPIs + population/satisfaction sparkline)
 
 ## Phase 6: Metal.jl GPU Acceleration
 - [ ] GPU-backed grid operations

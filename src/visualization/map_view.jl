@@ -1,6 +1,6 @@
 """
 Base map rendering using GLMakie + OSMMakie.
-Draws the OSM road network and overlays agents as colored dots.
+Draws the OSM road network. Used as the base layer for all map overlays.
 """
 
 using GLMakie
@@ -10,26 +10,34 @@ using Agents
 using UrbanGrowth
 
 """
-    create_map_figure(model) -> (Figure, LScene or Axis, observables_dict)
+    create_map_figure(model) -> (Figure, Axis)
 
 Create the base GLMakie figure with OSM map background.
-Returns the figure, axis, and a dict of Observable objects for dynamic updates.
+Layout: 85% map + 15% sidebar, controls at bottom.
 """
 function create_map_figure(model)
     cfg = model.config
-    min_lat, max_lat, min_lon, max_lon = UrbanGrowth.get_osm_bounds(cfg)
 
-    fig = Figure(size = (1400, 900), fontsize = 14)
+    fig = Figure(size = (1600, 1000), fontsize = 14)
 
-    # Main map axis (left side, takes ~70% width)
-    ax = Axis(fig[1:3, 1:3],
-        title = "Pobiedziska Urban Growth Simulation",
-        xlabel = "Longitude",
-        ylabel = "Latitude",
+    # Column widths: 85% map, 15% sidebar
+    colsize!(fig.layout, 1, Relative(0.85))
+    colsize!(fig.layout, 2, Relative(0.15))
+
+    # Row heights: map takes all space except fixed control bar
+    rowsize!(fig.layout, 2, Fixed(45))
+
+    # Main map axis — occupies most of the figure
+    ax = Axis(fig[1, 1],
+        title = "Pobiedziska Urban Growth",
+        titlesize = 16,
+        xlabel = "Longitude", ylabel = "Latitude",
+        xlabelsize = 11, ylabelsize = 11,
+        xticklabelsize = 10, yticklabelsize = 10,
         aspect = DataAspect()
     )
 
-    # Draw OSM basemap — osmplot! requires an OSMGraph object
+    # Draw OSM basemap
     osm_path = joinpath(@__DIR__, "..", "..", "data", "pobiedziska.json")
     osm_graph = graph_from_file(osm_path;
         graph_type = :light,
@@ -70,7 +78,6 @@ function update_agent_positions!(model, res_lats, res_lons, biz_lats, biz_lons)
     blons = Float64[]
 
     for agent in allagents(model)
-        # Get agent's position as lat/lon from the OSM space
         lonlat = OSM.lonlat(agent.pos, model)
         lon, lat = lonlat
 

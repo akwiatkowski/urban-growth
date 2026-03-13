@@ -1,6 +1,15 @@
 """
 Compose all visualization elements into an interactive dashboard.
-Main entry point for the visual simulation.
+
+Layout (1600 × 1000):
+┌──────────────────────────────────────────┬──────┐
+│                                          │ KPIs │
+│              Map (85%)                   │      │
+│                                          │ Mini │
+│                                          │chart │
+├──────────────────────────────────────────┴──────┤
+│ [Play] [Step] [===Speed===]   Step: 42 | Y: 10 │
+└─────────────────────────────────────────────────┘
 """
 
 using GLMakie
@@ -11,58 +20,58 @@ using UrbanGrowth
     run_dashboard(model; speed=0.3)
 
 Launch the interactive GLMakie dashboard:
-- Left: OSM map with land use overlay, agents, bus routes
-- Right: KPI panel with time-series
-- Controls: play/pause button, speed slider
+- Left (85%): OSM map with land use overlay, agents, bus routes
+- Right (15%): Compact KPI sidebar with sparkline
+- Bottom: Play/Pause, Step, speed slider
 """
 function run_dashboard(model; speed::Float64=0.3)
-    # Create base figure and map
+    # Create base figure and map (sets up 85/15 column layout)
     fig, ax = create_map_figure(model)
 
-    # Land use overlay
+    # Land use overlay (RGBA blended from LandMix fractions)
     land_colors = setup_land_overlay!(ax, model)
 
     # Agent scatter plots
     res_lats, res_lons, biz_lats, biz_lons = setup_agent_observables(model)
     scatter!(ax, res_lons, res_lats;
-        color = :dodgerblue, markersize = 4, alpha = 0.7,
-        label = "Residents"
+        color = :dodgerblue, markersize = 3, alpha = 0.6
     )
     scatter!(ax, biz_lons, biz_lats;
-        color = :orange, markersize = 7, marker = :diamond, alpha = 0.8,
-        label = "Businesses"
+        color = :orange, markersize = 6, marker = :diamond, alpha = 0.8
     )
 
-    # Metrics panel (right side)
+    # Draw initial bus routes
+    draw_bus_routes!(ax, model)
+
+    # Compact metrics sidebar (right column)
     metrics_obs = setup_metrics_panel!(fig, model)
 
-    # Controls
-    controls = fig[4, 1:3] = GridLayout()
+    # Controls bar (bottom row, spanning both columns)
+    controls = fig[2, 1:2] = GridLayout()
     is_playing = Observable(false)
     play_label = Observable("Play")
 
-    play_btn = Button(controls[1, 1], label = play_label, width = 100)
-    step_btn = Button(controls[1, 2], label = "Step", width = 80)
-    Label(controls[1, 3], "Speed:", halign = :right)
-    speed_slider = Slider(controls[1, 4], range = 0.05:0.05:2.0, startvalue = speed, width = 200)
+    play_btn = Button(controls[1, 1], label = play_label, width = 80)
+    step_btn = Button(controls[1, 2], label = "Step", width = 60)
+    Label(controls[1, 3], "Speed:", halign = :right, fontsize = 11)
+    speed_slider = Slider(controls[1, 4], range = 0.05:0.05:2.0,
+                          startvalue = speed, width = 160)
 
-    # Legend
-    Legend(fig[4, 4:5],
-        [MarkerElement(color = :dodgerblue, marker = :circle, markersize = 10),
-         MarkerElement(color = :orange, marker = :diamond, markersize = 10),
-         PolyElement(color = RGBAf(0.9, 0.8, 0.3, 0.5)),
-         PolyElement(color = RGBAf(0.9, 0.3, 0.3, 0.5)),
-         PolyElement(color = RGBAf(0.4, 0.7, 0.2, 0.5))],
-        ["Residents", "Businesses", "Residential", "Shop", "Farmland"],
-        orientation = :horizontal, framevisible = false, labelsize = 11
+    # Compact legend in control bar
+    Legend(controls[1, 5],
+        [MarkerElement(color = :dodgerblue, marker = :circle, markersize = 8),
+         MarkerElement(color = :orange, marker = :diamond, markersize = 8),
+         PolyElement(color = RGBAf(0.9, 0.8, 0.3, 0.6)),
+         PolyElement(color = RGBAf(0.9, 0.3, 0.3, 0.6)),
+         PolyElement(color = RGBAf(0.2, 0.8, 0.4, 0.6))],
+        ["Residents", "Businesses", "Residential", "Shop", "Park"],
+        orientation = :horizontal, framevisible = false, labelsize = 10,
+        patchsize = (10, 10), padding = (5, 5, 0, 0)
     )
 
     # Step function: advance one step and update all visuals
     function do_step!()
-        # Use Agents.jl step! which calls the registered agent_step!/model_step!
         Agents.step!(model, 1)
-
-        # Update visuals
         update_agent_positions!(model, res_lats, res_lons, biz_lats, biz_lons)
         update_land_overlay!(land_colors, model.zone_grid)
         update_metrics_panel!(metrics_obs, model)
@@ -83,12 +92,11 @@ function run_dashboard(model; speed::Float64=0.3)
         do_step!()
     end
 
-    # Display first so we get a proper screen reference
+    # Display
     screen = display(fig)
-    @info "Dashboard launched. Use Play/Pause or Step buttons to control simulation."
+    @info "Dashboard launched. Use Play/Pause or Step buttons."
 
-    # Animation loop — must start after display so isopen(screen) works.
-    # Wrapped in try-catch to surface errors instead of silently dying.
+    # Animation loop
     @async begin
         try
             while isopen(screen)
