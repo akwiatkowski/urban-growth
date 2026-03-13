@@ -20,6 +20,10 @@ function setup_metrics_panel!(fig, model)
     obs = Dict{Symbol, Any}()
 
     sidebar = fig[1, 2] = GridLayout()
+    # Sidebar must not drive the shared row height — the map axis should.
+    # Without this, the sidebar's small content collapses the row to ~300px.
+    sidebar.tellheight = false
+    sidebar.valign = :top
 
     # Step / year display at top
     obs[:step_label] = Observable("Step: 0 | Year: 0")

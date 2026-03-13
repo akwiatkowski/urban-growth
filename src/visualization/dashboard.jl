@@ -96,8 +96,8 @@ function run_dashboard(model; speed::Float64=0.3)
         do_step!()
     end
 
-    # Display
-    screen = display(fig)
+    # Display with a descriptive window title
+    screen = display(GLMakie.Screen(title = "Pobiedziska Urban Growth ABM"), fig)
     @info "Dashboard launched. Use Play/Pause or Step buttons."
 
     # Animation loop

@@ -18,20 +18,28 @@ Layout: 85% map + 15% sidebar, controls at bottom.
 function create_map_figure(model)
     cfg = model.config
 
-    fig = Figure(size = (1920, 1080), fontsize = 13)
+    # The simulation area is a 10km × 10km square (equal real-world distance).
+    # In lon/lat degrees it's ~0.15° lon × ~0.09° lat due to latitude distortion.
+    # AxisAspect(1.0) makes the square area display as a square on screen.
+    # Figure width is sized so the square map + narrow sidebar fills the window snugly.
+    fig_height = 1050
+    sidebar_width = 170
+    controls_height = 40
+    map_side = fig_height - controls_height  # square map fills full height
+    fig_width = map_side + sidebar_width + 80  # 80px padding for axis ticks/labels
+    fig = Figure(size = (fig_width, fig_height), fontsize = 13)
 
-    # Main map axis — fills as much space as possible
     min_lat, max_lat, min_lon, max_lon = UrbanGrowth.get_osm_bounds(cfg)
-    # Geographic aspect: at this latitude, 1° lon ≈ cos(lat) × 1° lat in real distance
-    geo_aspect = (max_lon - min_lon) * cosd(cfg.center_lat) / (max_lat - min_lat)
 
     ax = Axis(fig[1, 1],
         title = "Pobiedziska Urban Growth",
         titlesize = 14,
         xticklabelsize = 9, yticklabelsize = 9,
-        aspect = AxisAspect(geo_aspect),
+        # Square axis — the 10km × 10km area is a geographic square.
+        # With lon/lat data ranges and AxisAspect(1.0), 0.15° lon and 0.09° lat
+        # both map to the same screen dimension, correctly compensating for cos(52°).
+        aspect = AxisAspect(1.0),
     )
-    # Set tight limits matching the data extent
     xlims!(ax, min_lon, max_lon)
     ylims!(ax, min_lat, max_lat)
 

@@ -477,6 +477,14 @@ using UrbanGrowth
         fig, ax = create_map_figure(model)
         @test fig isa Figure
 
+        # Map axis must be square (10km × 10km geographic area)
+        @test ax.aspect[] == AxisAspect(1.0)
+
+        # Figure dimensions: square map + sidebar + padding
+        fig_w, fig_h = fig.scene.viewport[].widths
+        @test fig_h >= 900   # tall enough for a usable map
+        @test fig_w < fig_h + 400  # not excessively wide (map is square + sidebar)
+
         land_colors_obs = setup_land_overlay!(ax, model)
         @test land_colors_obs[] isa Matrix{RGBAf}
 
@@ -498,6 +506,19 @@ using UrbanGrowth
         # content existed there. Now content is in both columns, so this must work.
         colsize!(fig.layout, 2, Fixed(170))
         rowsize!(fig.layout, 2, Fixed(40))
+
+        # After layout: verify map axis computed bbox is approximately square.
+        # Force layout computation so bbox is populated.
+        Makie.update_state_before_display!(fig)
+        bbox = ax.layoutobservables.computedbbox[]
+        map_w = bbox.widths[1]
+        map_h = bbox.widths[2]
+        aspect_ratio = map_w / map_h
+        # Square map: aspect should be close to 1.0 (tolerance for tick labels / padding)
+        @test 0.8 < aspect_ratio < 1.3
+
+        # Map should be big — at least 60% of figure height
+        @test map_h > fig_h * 0.6
 
         # Update functions should not crash
         update_land_overlay!(land_colors_obs, model.zone_grid)
