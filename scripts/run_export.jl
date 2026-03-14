@@ -5,17 +5,12 @@ Uses CairoMakie (NOT GLMakie) for headless SVG/PNG rendering.
 Only one Makie backend can be active per process — this script uses Cairo,
 while run_simulation.jl uses GL.
 
-Environment variables:
-- LOCATION: config name from config/<location>.yml (default: "pobiedziska")
-- STEPS: number of simulation steps (default: 80)
-- SEED:  random seed (default: 42)
-- BUS_BUDGET: annual transit budget in PLN (default: 100000)
-- FRAMES: if non-empty, render per-step animation frames → MP4 (skips normal export)
-- RES:    frame resolution — "4k" for 3840×3840, default 1080×1080
+Usage (scenario YAML — preferred):
+    mise exec -- julia --project=. scripts/run_export.jl config/export/pobiedziska-baseline.yml
+    make sim CONFIG=config/export/pobiedziska-frames.yml
 
-Usage:
+Usage (legacy ENV vars — still supported):
     LOCATION=strzelno STEPS=100 SEED=42 mise exec -- julia --project=. scripts/run_export.jl
-    LOCATION=pobiedziska FRAMES=1 STEPS=80 mise exec -- julia --project=. scripts/run_export.jl
 """
 
 # CairoMakie MUST be loaded before any other Makie backend
@@ -56,46 +51,60 @@ include(joinpath(EXPORT_DIR, "export_schematic.jl"))
 include(joinpath(EXPORT_DIR, "export_all.jl"))
 include(joinpath(EXPORT_DIR, "export_frame.jl"))
 
-# Parse environment variables
-location = get(ENV, "LOCATION", "pobiedziska")
-steps = parse(Int, get(ENV, "STEPS", "80"))
-seed = parse(Int, get(ENV, "SEED", "42"))
-bus_budget = parse(Float64, get(ENV, "BUS_BUDGET", "100000"))
-frames_mode = get(ENV, "FRAMES", "") != ""
-frame_res = lowercase(get(ENV, "RES", "1080"))
-frame_size = frame_res == "4k" ? 3840 : parse(Int, frame_res)
+# ── Configuration: scenario YAML (ARGS[1] / CONFIG env) or legacy ENV vars ──
+config_path = length(ARGS) >= 1 ? ARGS[1] : get(ENV, "CONFIG", nothing)
 
-max_agents = parse(Int, get(ENV, "MAX_AGENTS", "0"))
+if config_path !== nothing
+    # Scenario YAML mode — single file defines the full run
+    cfg, scenario = load_scenario(config_path)
+    steps = get(scenario, "total_steps", 80)
+    seed = get(scenario, "seed", 42)
+    frames_mode = get(scenario, "frames", false) == true
+    frame_res = string(get(scenario, "resolution", 1080))
+    frame_size = lowercase(frame_res) == "4k" ? 3840 : parse(Int, frame_res)
+    @info "Loaded scenario" path=config_path location=cfg.location_key steps=steps
+else
+    # Legacy ENV fallback
+    location = get(ENV, "LOCATION", "pobiedziska")
+    steps = parse(Int, get(ENV, "STEPS", "80"))
+    seed = parse(Int, get(ENV, "SEED", "42"))
+    bus_budget = parse(Float64, get(ENV, "BUS_BUDGET", "100000"))
+    frames_mode = get(ENV, "FRAMES", "") != ""
+    frame_res = lowercase(get(ENV, "RES", "1080"))
+    frame_size = frame_res == "4k" ? 3840 : parse(Int, frame_res)
+    max_agents = parse(Int, get(ENV, "MAX_AGENTS", "0"))
 
-@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget frames=frames_mode resolution=frame_size max_agents=max_agents
+    cfg = load_config(location)
+    cfg.bus_budget = bus_budget
+    if max_agents > 0
+        cfg.max_agents = max_agents
+    end
 
-# Initialize model
-cfg = load_config(location)
-cfg.bus_budget = bus_budget
-if max_agents > 0
-    cfg.max_agents = max_agents
+    # Dynamic budget: activated when any formula ENV var is set.
+    if haskey(ENV, "BUS_BUDGET_BASE") || haskey(ENV, "BUS_BUDGET_PER_CAPITA") || haskey(ENV, "BUS_BUDGET_PER_PASSENGER")
+        cfg.bus_budget_base = parse(Float64, get(ENV, "BUS_BUDGET_BASE", "80000"))
+        cfg.bus_budget_per_capita = parse(Float64, get(ENV, "BUS_BUDGET_PER_CAPITA", "15"))
+        cfg.bus_budget_per_passenger = parse(Float64, get(ENV, "BUS_BUDGET_PER_PASSENGER", "10"))
+        cfg.bus_budget_dynamic = true
+        cfg.bus_budget = cfg.bus_budget_base
+        @info "Dynamic budget enabled" base=cfg.bus_budget_base per_capita=cfg.bus_budget_per_capita per_passenger=cfg.bus_budget_per_passenger
+    end
 end
+
+@info "Headless export" location=cfg.location_key steps=steps seed=seed bus_budget=cfg.bus_budget frames=frames_mode resolution=frame_size max_agents=cfg.max_agents
 
 # Frame mode: accelerate growth 5× (0.05/step) and time display 10×
 # so each step ≈ 2.5 years visually — makes animation dynamics clearly visible.
 frame_time_multiplier = 1.0
 if frames_mode
-    cfg.growth_rate_per_step = 0.05
+    # Only override if not already set by scenario YAML
+    if cfg.growth_rate_per_step == 0.01
+        cfg.growth_rate_per_step = 0.05
+    end
     frame_time_multiplier = 10.0
     @info "Frame mode overrides" growth_rate=cfg.growth_rate_per_step time_multiplier=frame_time_multiplier
 end
 
-# Dynamic budget: activated when any formula ENV var is set.
-# When BUS_BUDGET is set without formula vars, uses flat mode (no dynamic recomputation).
-if haskey(ENV, "BUS_BUDGET_BASE") || haskey(ENV, "BUS_BUDGET_PER_CAPITA") || haskey(ENV, "BUS_BUDGET_PER_PASSENGER")
-    cfg.bus_budget_base = parse(Float64, get(ENV, "BUS_BUDGET_BASE", "80000"))
-    cfg.bus_budget_per_capita = parse(Float64, get(ENV, "BUS_BUDGET_PER_CAPITA", "15"))
-    cfg.bus_budget_per_passenger = parse(Float64, get(ENV, "BUS_BUDGET_PER_PASSENGER", "10"))
-    cfg.bus_budget_dynamic = true
-    # Initial budget = base only (ridership starts at 0, pop added in first optimize_routes!)
-    cfg.bus_budget = cfg.bus_budget_base
-    @info "Dynamic budget enabled" base=cfg.bus_budget_base per_capita=cfg.bus_budget_per_capita per_passenger=cfg.bus_budget_per_passenger
-end
 model = initialize_model(; seed=seed, cfg=cfg)
 
 # Load OSM graph for map rendering (CairoMakie compatible)
@@ -114,7 +123,7 @@ output_base = joinpath(@__DIR__, "..", "output")
 if frames_mode
     timestamp = Dates.format(Dates.now(), "yyyymmdd_HHMMSS")
     step_padded = lpad(steps, 6, '0')
-    output_dir = joinpath(output_base, location, "$(timestamp)-$(step_padded)")
+    output_dir = joinpath(output_base, cfg.location_key, "$(timestamp)-$(step_padded)")
     frames_dir = joinpath(output_dir, "frames")
     mkpath(frames_dir)
     @info "Animation mode: rendering frames to $frames_dir"

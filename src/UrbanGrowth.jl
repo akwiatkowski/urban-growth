@@ -1,7 +1,7 @@
 """
 UrbanGrowth: Agent-based model of mixed urban/rural growth for Polish towns.
 Simulates population movement, land development, and auto-optimizing bus routes
-on real OSM road network data. Location configured via YAML files in `config/`.
+on real OSM road network data. Location configured via YAML files in `locations/`.
 """
 module UrbanGrowth
 
@@ -56,7 +56,7 @@ include("simulation/step_functions.jl")
 include("simulation/model_init.jl")
 
 # Public API
-export SimConfig, ExternalCity, load_config
+export SimConfig, ExternalCity, load_config, apply_overrides!, load_scenario
 export LandUse, FARMLAND, RESIDENTIAL, SHOP, WORK, PARK, VACANT
 export LandMix, LandParcel, ZoneGrid
 export pure_mix, fraction, dominant_use, has_use

@@ -1,7 +1,10 @@
 """
 Main entry point: initialize the model and launch the interactive dashboard.
 
-Usage:
+Usage (scenario YAML — preferred):
+    mise exec -- julia --project=. scripts/run_simulation.jl config/dashboard/pobiedziska.yml
+
+Usage (legacy ENV vars — still supported):
     mise exec -- julia --project=. scripts/run_simulation.jl
     LOCATION=strzelno mise exec -- julia --project=. scripts/run_simulation.jl
 """
@@ -19,9 +22,19 @@ include(joinpath(@__DIR__, "..", "src", "visualization", "stop_inspector.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "geo_features.jl"))
 include(joinpath(@__DIR__, "..", "src", "visualization", "dashboard.jl"))
 
-location = get(ENV, "LOCATION", "pobiedziska")
-@info "Initializing Urban Growth simulation..." location=location
-model = initialize_model(; location=location)
+# ── Configuration: scenario YAML or legacy ENV vars ──────────────────────────
+config_path = length(ARGS) >= 1 ? ARGS[1] : get(ENV, "CONFIG", nothing)
+
+if config_path !== nothing
+    cfg, scenario = load_scenario(config_path)
+    seed = get(scenario, "seed", 42)
+    @info "Initializing Urban Growth simulation..." location=cfg.location_key
+    model = initialize_model(; seed=seed, cfg=cfg)
+else
+    location = get(ENV, "LOCATION", "pobiedziska")
+    @info "Initializing Urban Growth simulation..." location=location
+    model = initialize_model(; location=location)
+end
 
 @info "Launching dashboard..."
 fig, screen = run_dashboard(model)

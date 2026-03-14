@@ -1,6 +1,6 @@
 """
 Simulation configuration. Reads location parameters from YAML config files
-in `config/<location>.yml`.
+in `locations/<location>.yml`.
 """
 
 using YAML
@@ -27,7 +27,7 @@ end
     SimConfig
 
 Global simulation parameters. Center coordinates and area size come from
-per-location YAML config files in `config/`.
+per-location YAML config files in `locations/`.
 
 - `location_key`: file-safe identifier used for data caching and output paths
   (e.g. "pobiedziska", "gorowo-ilawieckie")
@@ -309,7 +309,7 @@ end
 """
     load_config(location::String="pobiedziska") -> SimConfig
 
-Load config from `config/<location>.yml`, falling back to defaults if missing.
+Load config from `locations/<location>.yml`, falling back to defaults if missing.
 The YAML file can override: name, center_lat, center_lon, area_size_km.
 
 The `location` argument becomes `location_key` (used for file paths/caching).
@@ -317,7 +317,7 @@ The YAML `name` field becomes `location_name` (used for display/titles).
 """
 function load_config(location::String="pobiedziska")
     cfg = SimConfig(location_key = location, location_name = location)
-    config_path = joinpath(@__DIR__, "..", "..", "config", "$(location).yml")
+    config_path = joinpath(@__DIR__, "..", "..", "locations", "$(location).yml")
 
     if isfile(config_path)
         data = YAML.load_file(config_path)
@@ -348,4 +348,50 @@ function load_config(location::String="pobiedziska")
     end
 
     return cfg
+end
+
+"""
+    apply_overrides!(cfg::SimConfig, data::Dict)
+
+Apply key-value overrides from a Dict to a SimConfig. Keys must match
+SimConfig field names exactly. Unknown keys and unconvertible values
+(e.g. NTuple, Vector{ExternalCity}) are silently skipped.
+"""
+function apply_overrides!(cfg::SimConfig, data::Dict)
+    for (key, value) in data
+        sym = Symbol(key)
+        hasfield(SimConfig, sym) || continue
+        T = fieldtype(SimConfig, sym)
+        try
+            setfield!(cfg, sym, convert(T, value))
+        catch
+            # Skip unconvertible types (NTuple, Vector{ExternalCity}, etc.)
+        end
+    end
+    return cfg
+end
+
+"""
+    load_scenario(path::String) -> (config::SimConfig, scenario::Dict)
+
+Load a scenario YAML file. The `location` key selects the base location
+config from `locations/<location>.yml`, then remaining keys are applied
+as SimConfig field overrides. Non-SimConfig keys (e.g. `task`, `sweep`,
+`policy_packages`) are preserved in the returned scenario dict for
+script-specific use.
+
+Example YAML:
+```yaml
+location: pobiedziska
+total_steps: 80
+seed: 42
+bus_budget: 100000
+```
+"""
+function load_scenario(path::String)
+    data = YAML.load_file(path)
+    location = get(data, "location", "pobiedziska")
+    cfg = load_config(location)
+    apply_overrides!(cfg, data)
+    return (config=cfg, scenario=data)
 end

@@ -1,0 +1,6 @@
+# Long export for Pobiedziska — 100 years (replaces: make pobiedziska-long-export)
+location: pobiedziska
+total_steps: 400
+seed: 42
+bus_budget: 100000
+max_agents: 0

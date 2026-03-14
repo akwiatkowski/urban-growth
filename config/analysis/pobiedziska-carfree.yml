@@ -1,0 +1,50 @@
+# Car-free society analysis for Pobiedziska (replaces: make carfree-analysis)
+location: pobiedziska
+seed: 42
+stage1_steps: 20
+stage2_steps: 80
+
+# Parameters to sweep in Stage 1 (one-at-a-time sensitivity)
+sweep_params:
+  - field: bus_budget
+    values: [100000, 200000, 400000, 800000, 1500000]
+    default: 100000
+  - field: car_parking_min
+    values: [5.0, 10.0, 15.0, 20.0, 30.0]
+    default: 5.0
+  - field: car_cost_per_km
+    values: [1.15, 2.0, 3.0, 5.0, 8.0]
+    default: 1.15
+  - field: bus_cost_per_trip
+    values: [2.50, 1.50, 0.50, 0.0, -1.0]
+    default: 2.50
+  - field: cycle_preference
+    values: [0.3, 0.5, 0.7, 0.85, 0.95]
+    default: 0.3
+  - field: bus_f_max_peak
+    values: [6.0, 10.0, 15.0, 20.0, 30.0]
+    default: 6.0
+
+# Named policy packages for Stage 2 deep runs
+policy_packages:
+  moderate_green:
+    bus_budget: 200000
+    car_parking_min: 15.0
+    bus_cost_per_trip: 0.0
+    cycle_preference: 0.5
+    car_cost_per_km: 1.15
+    bus_f_max_peak: 6.0
+  aggressive_green:
+    bus_budget: 400000
+    car_parking_min: 20.0
+    car_cost_per_km: 3.0
+    bus_cost_per_trip: 0.0
+    cycle_preference: 0.7
+    bus_f_max_peak: 15.0
+  utopia:
+    bus_budget: 800000
+    car_parking_min: 30.0
+    car_cost_per_km: 5.0
+    bus_cost_per_trip: -1.0
+    cycle_preference: 0.9
+    bus_f_max_peak: 30.0

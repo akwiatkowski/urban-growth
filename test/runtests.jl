@@ -61,6 +61,40 @@ using UrbanGrowth
         @test cfg12.commute_misery_min == 90.0
         @test cfg12.school_max_km == 3.0
         @test cfg12.growth_rate_per_step == 0.01
+
+        # apply_overrides! — Int, Float64, Bool, String coercion
+        cfg_ov = SimConfig()
+        apply_overrides!(cfg_ov, Dict(
+            "total_steps" => 200,
+            "bus_budget" => 50000,
+            "use_osm_buildings" => false,
+            "location_name" => "Test Town",
+            "unknown_field" => 999,  # should be silently skipped
+        ))
+        @test cfg_ov.total_steps == 200
+        @test cfg_ov.bus_budget ≈ 50000.0
+        @test cfg_ov.use_osm_buildings == false
+        @test cfg_ov.location_name == "Test Town"
+        # Verify fields not in overrides remain at default
+        @test cfg_ov.center_lat ≈ 52.4747
+
+        # load_scenario — temp YAML with overrides
+        scenario_yaml = tempname() * ".yml"
+        open(scenario_yaml, "w") do io
+            println(io, "location: pobiedziska")
+            println(io, "total_steps: 120")
+            println(io, "seed: 99")
+            println(io, "bus_budget: 250000")
+            println(io, "task: export")
+        end
+        result = load_scenario(scenario_yaml)
+        @test result.config.location_key == "pobiedziska"
+        @test result.config.location_name == "Pobiedziska"  # from locations/pobiedziska.yml
+        @test result.config.total_steps == 120
+        @test result.config.bus_budget ≈ 250000.0
+        @test result.scenario["task"] == "export"
+        @test result.scenario["seed"] == 99
+        rm(scenario_yaml)
     end
 
     @testset "Haversine" begin

@@ -1,0 +1,6 @@
+# Baseline export for Strzelno (replaces: LOCATION=strzelno make export)
+location: strzelno
+total_steps: 80
+seed: 42
+bus_budget: 100000
+max_agents: 0

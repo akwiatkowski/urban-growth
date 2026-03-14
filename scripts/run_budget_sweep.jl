@@ -2,7 +2,7 @@
 Budget sensitivity sweep: run the simulation at 9 budget levels to find
 the "sweet spot" where additional transit spending yields diminishing returns.
 
-ENHANCED mode (ENHANCED=1): adds a second pass zooming around the knee point
+ENHANCED mode: adds a second pass zooming around the knee point
 with 5 additional levels at ±20% in 10% steps, and a mode stability panel.
 
 Produces:
@@ -12,8 +12,10 @@ Produces:
 3. Identifies the "knee" of the Pareto frontier (point of diminishing returns)
 4. Reports: min budget for >10% transit share, budget for >50% transit (or "not achievable")
 
-Usage:
-    LOCATION=pobiedziska STEPS=40 mise exec -- julia --project=. scripts/run_budget_sweep.jl
+Usage (scenario YAML — preferred):
+    mise exec -- julia --project=. scripts/run_budget_sweep.jl config/sweep/pobiedziska-enhanced.yml
+
+Usage (legacy ENV vars — still supported):
     ENHANCED=1 LOCATION=pobiedziska STEPS=40 mise exec -- julia --project=. scripts/run_budget_sweep.jl
 """
 
@@ -21,11 +23,22 @@ using CairoMakie
 using UrbanGrowth
 using Agents
 
-# Parse environment
-location = get(ENV, "LOCATION", "pobiedziska")
-steps = parse(Int, get(ENV, "STEPS", "40"))
-seed = parse(Int, get(ENV, "SEED", "42"))
-enhanced = get(ENV, "ENHANCED", "") != ""
+# ── Configuration: scenario YAML or legacy ENV vars ──────────────────────────
+config_path = length(ARGS) >= 1 ? ARGS[1] : get(ENV, "CONFIG", nothing)
+
+if config_path !== nothing
+    _, scenario = load_scenario(config_path)
+    location = get(scenario, "location", "pobiedziska")
+    steps = get(scenario, "total_steps", 40)
+    seed = get(scenario, "seed", 42)
+    sweep_cfg = get(scenario, "sweep", Dict())
+    enhanced = get(sweep_cfg, "enhanced", false) == true
+else
+    location = get(ENV, "LOCATION", "pobiedziska")
+    steps = parse(Int, get(ENV, "STEPS", "40"))
+    seed = parse(Int, get(ENV, "SEED", "42"))
+    enhanced = get(ENV, "ENHANCED", "") != ""
+end
 
 # ── Single simulation run → results dict ─────────────────────────────────────
 

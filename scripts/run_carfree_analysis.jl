@@ -12,9 +12,11 @@ Output (all three formats):
 - Markdown: summary table + sensitivity ranking + policy comparison
 - SVG/PNG: tornado diagram, time-series, heatmap, energy comparison
 
-Usage:
+Usage (scenario YAML — preferred):
+    mise exec -- julia --project=. scripts/run_carfree_analysis.jl config/analysis/pobiedziska-carfree.yml
+
+Usage (legacy ENV vars — still supported):
     LOCATION=pobiedziska mise exec -- julia --project=. scripts/run_carfree_analysis.jl
-    LOCATION=strzelno STEPS_STAGE1=20 STEPS_STAGE2=80 mise exec -- julia --project=. scripts/run_carfree_analysis.jl
 """
 
 using CairoMakie
@@ -22,12 +24,24 @@ using UrbanGrowth
 using Agents
 using JSON
 
-# ── Configuration ────────────────────────────────────────────────────────────
+# ── Configuration: scenario YAML or legacy ENV vars ──────────────────────────
+config_path = length(ARGS) >= 1 ? ARGS[1] : get(ENV, "CONFIG", nothing)
 
-location = get(ENV, "LOCATION", "pobiedziska")
-steps_s1 = parse(Int, get(ENV, "STEPS_STAGE1", "20"))
-steps_s2 = parse(Int, get(ENV, "STEPS_STAGE2", "80"))
-seed = parse(Int, get(ENV, "SEED", "42"))
+# Scenario dict for YAML-sourced sweep_params and policy_packages (may be empty)
+_scenario = Dict{String, Any}()
+
+if config_path !== nothing
+    _, _scenario = load_scenario(config_path)
+    location = get(_scenario, "location", "pobiedziska")
+    steps_s1 = get(_scenario, "stage1_steps", 20)
+    steps_s2 = get(_scenario, "stage2_steps", 80)
+    seed = get(_scenario, "seed", 42)
+else
+    location = get(ENV, "LOCATION", "pobiedziska")
+    steps_s1 = parse(Int, get(ENV, "STEPS_STAGE1", "20"))
+    steps_s2 = parse(Int, get(ENV, "STEPS_STAGE2", "80"))
+    seed = parse(Int, get(ENV, "SEED", "42"))
+end
 
 output_dir = joinpath(@__DIR__, "..", "output", location, "carfree_analysis")
 mkpath(output_dir)
@@ -43,15 +57,27 @@ struct SweepParam
     default::Float64
 end
 
-# The 6 key policy levers for car-free transition
-sweep_params = [
-    SweepParam("bus_budget",       [100_000, 200_000, 400_000, 800_000, 1_500_000], 100_000),
-    SweepParam("car_parking_min",  [5.0, 10.0, 15.0, 20.0, 30.0],                  5.0),
-    SweepParam("car_cost_per_km",  [1.15, 2.0, 3.0, 5.0, 8.0],                     1.15),
-    SweepParam("bus_cost_per_trip", [2.50, 1.50, 0.50, 0.0, -1.0],                  2.50),
-    SweepParam("cycle_preference", [0.3, 0.5, 0.7, 0.85, 0.95],                     0.3),
-    SweepParam("bus_f_max_peak",   [6.0, 10.0, 15.0, 20.0, 30.0],                   6.0),
-]
+# Build sweep params from YAML or use hardcoded defaults
+if haskey(_scenario, "sweep_params")
+    sweep_params = [
+        SweepParam(
+            p["field"],
+            Float64.(p["values"]),
+            Float64(p["default"]),
+        )
+        for p in _scenario["sweep_params"]
+    ]
+else
+    # Default: the 6 key policy levers for car-free transition
+    sweep_params = [
+        SweepParam("bus_budget",       [100_000, 200_000, 400_000, 800_000, 1_500_000], 100_000),
+        SweepParam("car_parking_min",  [5.0, 10.0, 15.0, 20.0, 30.0],                  5.0),
+        SweepParam("car_cost_per_km",  [1.15, 2.0, 3.0, 5.0, 8.0],                     1.15),
+        SweepParam("bus_cost_per_trip", [2.50, 1.50, 0.50, 0.0, -1.0],                  2.50),
+        SweepParam("cycle_preference", [0.3, 0.5, 0.7, 0.85, 0.95],                     0.3),
+        SweepParam("bus_f_max_peak",   [6.0, 10.0, 15.0, 20.0, 30.0],                   6.0),
+    ]
+end
 
 # ── Helper: run a single scenario and extract metrics ────────────────────────
 
@@ -204,32 +230,43 @@ if length(top_param_names) >= 2
 end
 
 # Policy packages — named scenarios combining multiple interventions
-policy_packages = Dict{String, Dict{String, Float64}}(
-    "Moderate Green" => Dict(
-        "bus_budget" => 200_000.0,
-        "car_parking_min" => 15.0,
-        "bus_cost_per_trip" => 0.0,  # free bus
-        "cycle_preference" => 0.5,
-        "car_cost_per_km" => 1.15,   # unchanged
-        "bus_f_max_peak" => 6.0,     # unchanged
-    ),
-    "Aggressive Green" => Dict(
-        "bus_budget" => 400_000.0,
-        "car_parking_min" => 20.0,
-        "car_cost_per_km" => 3.0,
-        "bus_cost_per_trip" => 0.0,  # free bus
-        "cycle_preference" => 0.7,
-        "bus_f_max_peak" => 15.0,
-    ),
-    "Utopia" => Dict(
-        "bus_budget" => 800_000.0,
-        "car_parking_min" => 30.0,
-        "car_cost_per_km" => 5.0,
-        "bus_cost_per_trip" => -1.0,  # subsidy/incentive
-        "cycle_preference" => 0.9,
-        "bus_f_max_peak" => 30.0,
-    ),
-)
+if haskey(_scenario, "policy_packages")
+    # Build from YAML: keys become title-cased labels, values become param dicts
+    policy_packages = Dict{String, Dict{String, Float64}}()
+    for (key, params) in _scenario["policy_packages"]
+        label = replace(titlecase(replace(key, "_" => " ")), r"\s+" => " ")
+        policy_packages[label] = Dict{String, Float64}(
+            string(k) => Float64(v) for (k, v) in params
+        )
+    end
+else
+    policy_packages = Dict{String, Dict{String, Float64}}(
+        "Moderate Green" => Dict(
+            "bus_budget" => 200_000.0,
+            "car_parking_min" => 15.0,
+            "bus_cost_per_trip" => 0.0,
+            "cycle_preference" => 0.5,
+            "car_cost_per_km" => 1.15,
+            "bus_f_max_peak" => 6.0,
+        ),
+        "Aggressive Green" => Dict(
+            "bus_budget" => 400_000.0,
+            "car_parking_min" => 20.0,
+            "car_cost_per_km" => 3.0,
+            "bus_cost_per_trip" => 0.0,
+            "cycle_preference" => 0.7,
+            "bus_f_max_peak" => 15.0,
+        ),
+        "Utopia" => Dict(
+            "bus_budget" => 800_000.0,
+            "car_parking_min" => 30.0,
+            "car_cost_per_km" => 5.0,
+            "bus_cost_per_trip" => -1.0,
+            "cycle_preference" => 0.9,
+            "bus_f_max_peak" => 30.0,
+        ),
+    )
+end
 
 # Run all deep scenarios
 deep_results = Dict{String, Any}[]

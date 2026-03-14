@@ -1,0 +1,7 @@
+# Animation frames for Pobiedziska (replaces: make pobiedziska-frames)
+location: pobiedziska
+total_steps: 80
+seed: 42
+frames: true
+resolution: 1080
+growth_rate_per_step: 0.05

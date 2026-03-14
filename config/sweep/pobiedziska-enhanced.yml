@@ -1,0 +1,8 @@
+# Enhanced budget sweep for Pobiedziska (replaces: ENHANCED=1 make budget-analysis)
+# Coarse sweep + zoom around knee point + stability panel.
+location: pobiedziska
+total_steps: 40
+seed: 42
+sweep:
+  enhanced: true
+  budgets: [0, 25000, 50000, 75000, 100000, 150000, 200000, 300000, 500000]
