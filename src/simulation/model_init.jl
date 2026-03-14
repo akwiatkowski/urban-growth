@@ -41,6 +41,10 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     osm_graph_drive = load_osm_graph(osm_path)
     osm_graph_walk = load_osm_graph(walk_path)
 
+    # Build bus-suitable weight matrix: blocks unclassified/service/track roads
+    # so bus routes only use proper public roads (primary → residential)
+    bus_weights = build_bus_weights(osm_graph_drive)
+
     @info "Graphs loaded" drive_nodes=length(osm_graph_drive.nodes) walk_nodes=length(osm_graph_walk.nodes)
 
     # Create ABM with both agent types
@@ -67,7 +71,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
             :work_cells => Tuple{Int,Int}[],         # cached, rebuilt on transitions
             :step_timings => Dict{Symbol, Float64}(),  # per-phase timing (ms)
+            :bus_weights => bus_weights,       # filtered weight matrix for bus routing
             :congestion => nothing,  # CongestionState, set after grid creation
+            :mode_stability => 0.0,  # fraction of agents with unchanged mode this step
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -93,6 +99,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                 :energy_active => Float64[],
                 :congestion_inner => Float64[],   # V/C ratio ring 0 (0-1km)
                 :congestion_outer => Float64[],   # V/C ratio ring 3 (5+km)
+                :mode_stability => Float64[],     # fraction of agents with stable mode
+                :bus_budget_effective => Float64[],  # actual budget used (may be dynamic)
             ),
         )
     )
@@ -241,7 +249,8 @@ function place_residents!(model, cfg::SimConfig, rng)
                 commute_mode = :car,
                 commute_time = 30.0,
                 years_at_location = rand(rng, 0:10),
-                cached_commute_km = 0.0
+                cached_commute_km = 0.0,
+                prev_commute_mode = :none
             )
         end
         return
@@ -287,7 +296,8 @@ function place_residents!(model, cfg::SimConfig, rng)
             commute_mode = rand(rng) < 0.8 ? :car : :bus,
             commute_time = 30.0,
             years_at_location = rand(rng, 0:10),
-            cached_commute_km = 0.0  # computed after placement
+            cached_commute_km = 0.0,  # computed after placement
+            prev_commute_mode = :none
         )
 
         grid.parcels[home...].population += 1

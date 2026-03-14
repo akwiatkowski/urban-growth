@@ -195,14 +195,20 @@ function graph_distance_km(osm_graph, node_id_a::Int, node_id_b::Int)
 end
 
 """
-    shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int) -> Vector{Int}
+    shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int;
+                        weights=nothing) -> Vector{Int}
 
 Compute the shortest path between two OSM node IDs and return the full
 sequence of OSM node IDs along the path (including start and end).
 
 Returns empty vector if nodes are unreachable or invalid.
+
+Optional `weights` parameter allows using a modified weight matrix (e.g.,
+`bus_weights` that blocks non-bus-suitable roads). Defaults to the graph's
+own edge weights.
 """
-function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int)
+function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int;
+                             weights=nothing)
     node_id_a == 0 && return Int[]
     node_id_b == 0 && return Int[]
     node_id_a == node_id_b && return [node_id_a]
@@ -212,7 +218,8 @@ function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int)
     (idx_a === nothing || idx_b === nothing) && return Int[]
 
     g = osm_graph.graph
-    ds = Graphs.dijkstra_shortest_paths(g, idx_a, osm_graph.weights)
+    w = weights !== nothing ? weights : osm_graph.weights
+    ds = Graphs.dijkstra_shortest_paths(g, idx_a, w)
 
     isinf(ds.dists[idx_b]) && return Int[]
 
@@ -230,4 +237,145 @@ function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int)
 
     # Convert graph indices back to OSM node IDs
     return [osm_graph.index_to_node[i] for i in path_indices]
+end
+
+# Road types suitable for bus transit. Buses can't drive on unclassified
+# forest tracks, service roads (parking lots, driveways), or paths.
+# Reference: Polish transport law — regular bus service requires public roads.
+const BUS_SUITABLE_HIGHWAY = Set([
+    "motorway", "motorway_link",
+    "trunk", "trunk_link",
+    "primary", "primary_link",
+    "secondary", "secondary_link",
+    "tertiary", "tertiary_link",
+    "residential",
+    "living_street",
+])
+
+"""
+    build_bus_weights(osm_graph) -> SparseMatrixCSC
+
+Create a modified edge weight matrix where roads unsuitable for bus transit
+(unclassified, service, track, path, etc.) have weight = Inf.
+
+Bus routes planned with these weights will only use proper public roads:
+primary, secondary, tertiary, residential, living_street, and their _link variants.
+
+This doesn't affect car routing or walking — only bus route generation.
+"""
+function build_bus_weights(osm_graph)
+    bus_w = copy(osm_graph.weights)
+    n_blocked = 0
+
+    for (edge_key, way_id) in osm_graph.edge_to_way
+        haskey(osm_graph.ways, way_id) || continue
+        way = osm_graph.ways[way_id]
+        highway = get(way.tags, "highway", "")
+
+        if !(highway in BUS_SUITABLE_HIGHWAY)
+            nid_a, nid_b = edge_key[1], edge_key[2]
+            idx_a = get(osm_graph.node_to_index, nid_a, nothing)
+            idx_b = get(osm_graph.node_to_index, nid_b, nothing)
+            if idx_a !== nothing && idx_b !== nothing
+                bus_w[idx_a, idx_b] = Inf
+                # Also block reverse direction (bus can't use this road either way)
+                if bus_w[idx_b, idx_a] > 0.0
+                    bus_w[idx_b, idx_a] = Inf
+                end
+                n_blocked += 1
+            end
+        end
+    end
+
+    @info "Bus weight matrix built" total_edges=length(osm_graph.edge_to_way) blocked=n_blocked
+    return bus_w
+end
+
+"""
+    expand_path_geometry(path_nodes::Vector{Int}, osm_graph)
+        -> Vector{Tuple{Float64, Float64}}
+
+Expand a sequence of graph vertex node IDs into full road geometry coordinates
+(lon, lat) by inserting intermediate way-nodes between consecutive vertices.
+
+LightOSM's simplified graph (graph_type=:light) only has vertices at road
+intersections and endpoints. Between two adjacent vertices, the actual road
+may curve through many intermediate OSM way-nodes. This function looks up the
+original way geometry via `osm_graph.edge_to_way` and `osm_graph.ways` to
+produce smooth curves that follow the real road shape.
+
+Without this expansion, rendering draws straight lines between intersection
+nodes — which visually cuts through forests, lakes, and buildings.
+
+Falls back to direct vertex coordinates when way geometry lookup fails.
+"""
+function expand_path_geometry(path_nodes::Vector{Int}, osm_graph)
+    coords = Tuple{Float64, Float64}[]
+    length(path_nodes) < 2 && begin
+        if length(path_nodes) == 1 && haskey(osm_graph.nodes, path_nodes[1])
+            nd = osm_graph.nodes[path_nodes[1]]
+            push!(coords, (nd.location.lon, nd.location.lat))
+        end
+        return coords
+    end
+
+    edge_to_way = osm_graph.edge_to_way
+    ways = osm_graph.ways
+    nodes = osm_graph.nodes
+
+    for seg_i in 1:(length(path_nodes) - 1)
+        nid_a = path_nodes[seg_i]
+        nid_b = path_nodes[seg_i + 1]
+
+        # Look up the OSM way connecting these two graph vertices.
+        # edge_to_way key is [node_a, node_b] → way_id
+        way_id = get(edge_to_way, [nid_a, nid_b], nothing)
+        if way_id === nothing
+            way_id = get(edge_to_way, [nid_b, nid_a], nothing)
+        end
+
+        expanded_segment = false
+
+        if way_id !== nothing && haskey(ways, way_id)
+            way = ways[way_id]
+            # Find positions of nid_a and nid_b in the way's full node sequence
+            pos_a = findfirst(==(nid_a), way.nodes)
+            pos_b = findfirst(==(nid_b), way.nodes)
+
+            if pos_a !== nothing && pos_b !== nothing
+                # Extract sub-sequence between the two vertices (respecting direction)
+                sub_nodes = if pos_a <= pos_b
+                    way.nodes[pos_a:pos_b]
+                else
+                    reverse(way.nodes[pos_b:pos_a])
+                end
+
+                # Add coordinates, skipping first node if it duplicates the
+                # last coordinate from the previous segment (junction node)
+                start_idx = isempty(coords) ? 1 : 2
+                for j in start_idx:length(sub_nodes)
+                    snid = sub_nodes[j]
+                    if haskey(nodes, snid)
+                        nd = nodes[snid]
+                        push!(coords, (nd.location.lon, nd.location.lat))
+                    end
+                end
+                expanded_segment = true
+            end
+        end
+
+        if !expanded_segment
+            # Fallback: add vertex coordinates directly (straight line between vertices)
+            if isempty(coords) && haskey(nodes, nid_a)
+                nd = nodes[nid_a]
+                push!(coords, (nd.location.lon, nd.location.lat))
+            end
+            if haskey(nodes, nid_b)
+                nd = nodes[nid_b]
+                push!(coords, (nd.location.lon, nd.location.lat))
+            end
+        end
+    end
+
+    return coords
 end

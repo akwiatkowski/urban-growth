@@ -5,8 +5,9 @@ Replaces Euclidean 500m circles with realistic walking distance isochrones
 that respect the actual pedestrian road network. A location 500m away as
 the crow flies may be 800m+ by foot if there's no direct path.
 
-Walking shed = set of grid cells reachable within a given walk distance
-from a transit stop, computed via shortest-path on the OSM walk graph.
+Walking shed = dict of grid cells reachable within a given walk distance
+from a transit stop, with walk distance in km as value. Computed via
+shortest-path (Dijkstra) on the OSM walk graph.
 
 Performance: ~50-100 Dijkstra runs on ~20k-node walk graph. < 1 second on M4 Pro.
 
@@ -16,51 +17,56 @@ References:
 - O'Sullivan & Morrall (1996): 400m bus, 800m rail catchment as planning standard
 """
 
-# Walking shed = Dict mapping a stop identifier (Int) to the set of grid cells
-# reachable within walking distance. Bus stops use OSM node_id as key.
+# Walking shed = Dict mapping a stop identifier (Int) to a Dict of grid cells
+# reachable within walking distance, with the walk distance in km as the value.
+# Bus stops use OSM node_id as key.
 # Train stations use a negative hash to distinguish from bus stop keys.
-const WalkingShedMap = Dict{Int, Set{Tuple{Int,Int}}}
+# Value = cell → walk distance in km (min distance if multiple walk nodes map to same cell).
+const WalkingShedMap = Dict{Int, Dict{Tuple{Int,Int}, Float64}}
 
 """
     compute_walk_shed(osm_graph_walk, start_lat, start_lon, max_dist_km,
-                      grid, spatial_idx) -> Set{Tuple{Int,Int}}
+                      grid, spatial_idx) -> Dict{Tuple{Int,Int}, Float64}
 
-Compute the set of grid cells reachable within `max_dist_km` walking distance
-from (`start_lat`, `start_lon`) on the walk graph.
+Compute the grid cells reachable within `max_dist_km` walking distance
+from (`start_lat`, `start_lon`) on the walk graph, with walk distances in km.
 
 Algorithm:
 1. Find nearest walk graph node to start coordinates (via KDTree)
 2. Run Dijkstra single-source shortest paths from that node
 3. Collect all walk graph nodes within max_dist_km
-4. Map each reachable node to its grid cell
-5. Return the set of unique reachable grid cells
+4. Map each reachable node to its grid cell, keeping minimum distance
 
-Returns empty set if the start point has no nearby walk graph node.
+Returns empty Dict if the start point has no nearby walk graph node.
 """
 function compute_walk_shed(osm_graph_walk, start_lat::Float64, start_lon::Float64,
                            max_dist_km::Float64, grid::ZoneGrid,
                            spatial_idx::SpatialIndex)
     # 1. Find nearest walk graph node via KDTree
     walk_node_id = nearest_walk_node(spatial_idx, start_lat, start_lon)
-    walk_node_id === nothing && return Set{Tuple{Int,Int}}()
+    walk_node_id === nothing && return Dict{Tuple{Int,Int}, Float64}()
 
     walk_idx = get(osm_graph_walk.node_to_index, walk_node_id, nothing)
-    walk_idx === nothing && return Set{Tuple{Int,Int}}()
+    walk_idx === nothing && return Dict{Tuple{Int,Int}, Float64}()
 
     # 2. Dijkstra from that node on walk graph
     # Edge weights are in km (LightOSM weight_type=:distance, graph_type=:light)
     ds = Graphs.dijkstra_shortest_paths(osm_graph_walk.graph, walk_idx,
                                          osm_graph_walk.weights)
 
-    # 3. Collect all reachable nodes and map to grid cells
-    reachable_cells = Set{Tuple{Int,Int}}()
+    # 3. Collect all reachable nodes and map to grid cells, keeping min distance
+    reachable_cells = Dict{Tuple{Int,Int}, Float64}()
     for (idx, dist) in enumerate(ds.dists)
         (isinf(dist) || dist > max_dist_km) && continue
         node_id = osm_graph_walk.index_to_node[idx]
         haskey(osm_graph_walk.nodes, node_id) || continue
         nd = osm_graph_walk.nodes[node_id]
         gc = latlon_to_grid(grid, nd.location.lat, nd.location.lon)
-        gc !== nothing && push!(reachable_cells, gc)
+        if gc !== nothing
+            if !haskey(reachable_cells, gc) || dist < reachable_cells[gc]
+                reachable_cells[gc] = dist
+            end
+        end
     end
 
     return reachable_cells

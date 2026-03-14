@@ -142,4 +142,8 @@ function collect_metrics!(model)
         push!(history[:congestion_inner], 0.0)
         push!(history[:congestion_outer], 0.0)
     end
+
+    # Mode stability + effective budget tracking
+    push!(history[:mode_stability], model.mode_stability)
+    push!(history[:bus_budget_effective], cfg.bus_budget)
 end

@@ -36,6 +36,9 @@ Generalized cost:
 - Bus uses amortized monthly pass cost
 """
 function choose_commute_mode!(model, agent::Resident)
+    # Track previous mode for stability computation
+    agent.prev_commute_mode = agent.commute_mode
+
     cfg = model.config
     grid = model.zone_grid
     home = grid.parcels[agent.home_zone...]
@@ -62,8 +65,10 @@ function choose_commute_mode!(model, agent::Resident)
     if !isempty(tg.stop_ids)
         result = transit_travel_time(model, agent.home_zone, agent.work_zone)
         if result !== nothing
-            # Transit graph gives total time including walk access + transfers
-            bus_time = result.time_min + result.n_transfers * cfg.transfer_penalty_min
+            # Transit graph gives total time including walk access + transfers.
+            # Transfer penalty is already included in transit graph edge weights
+            # (added per walking transfer edge in build_transit_graph).
+            bus_time = result.time_min
             # Add wait time for first boarding (half-headway at peak)
             avg_peak = _average_peak_frequency(model)
             wait_time = avg_peak > 0.0 ? (60.0 / avg_peak) / 2.0 : 15.0

@@ -71,22 +71,29 @@ function compute_commute_time(model, agent::Resident)
     elseif agent.commute_mode == :cycle
         return (d_km / cfg.cycle_speed_kmh) * 60.0
     elseif agent.commute_mode == :bus
-        return _compute_bus_time(d_km, _average_peak_frequency(model), cfg)
+        walk_km = _nearest_stop_walk_km(model, agent.home_zone)
+        return _compute_bus_time(d_km, _average_peak_frequency(model), cfg;
+                                 walk_to_stop_km=walk_km)
     else  # :walk
         return (d_km / cfg.walk_speed_kmh) * 60.0
     end
 end
 
 """
-    _compute_bus_time(d_km, avg_peak_freq, cfg) -> Float64
+    _compute_bus_time(d_km, avg_peak_freq, cfg; walk_to_stop_km=nothing) -> Float64
 
 Shared bus commute time computation used by both `compute_commute_time`
 and `choose_commute_mode!`. Includes walk access (both ends), wait (half-headway),
 and ride time.
+
+If `walk_to_stop_km` is provided, uses actual network walk distance from
+walking shed data instead of the flat config default (300m).
 """
-function _compute_bus_time(d_km::Float64, avg_peak_freq::Float64, cfg::SimConfig)
-    # Walk to/from stop: both ends
-    walk_time = 2.0 * (cfg.walk_to_stop_km / cfg.walk_speed_kmh) * 60.0
+function _compute_bus_time(d_km::Float64, avg_peak_freq::Float64, cfg::SimConfig;
+                           walk_to_stop_km::Union{Float64, Nothing}=nothing)
+    # Walk to/from stop: use actual distance if available, else config default
+    walk_km = walk_to_stop_km !== nothing ? walk_to_stop_km : cfg.walk_to_stop_km
+    walk_time = 2.0 * (walk_km / cfg.walk_speed_kmh) * 60.0
 
     # Wait time: half the headway during peak hours
     wait_time = avg_peak_freq > 0.0 ? (60.0 / avg_peak_freq) / 2.0 : 30.0
@@ -95,6 +102,26 @@ function _compute_bus_time(d_km::Float64, avg_peak_freq::Float64, cfg::SimConfig
     ride_time = (d_km / cfg.bus_ride_speed_kmh) * 60.0
 
     return walk_time + wait_time + ride_time
+end
+
+"""
+    _nearest_stop_walk_km(model, zone) -> Float64
+
+Find the minimum walk distance (km) from a grid cell to any transit stop
+using walking shed data. Falls back to config default if no shed covers the zone.
+"""
+function _nearest_stop_walk_km(model, zone::Tuple{Int,Int})
+    sheds = model.walking_sheds
+    isempty(sheds) && return model.config.walk_to_stop_km
+
+    best_km = Inf
+    for (node_id, shed_cells) in sheds
+        node_id < 0 && continue  # skip train station sheds
+        d = get(shed_cells, zone, nothing)
+        d !== nothing && d < best_km && (best_km = d)
+    end
+
+    return isinf(best_km) ? model.config.walk_to_stop_km : best_km
 end
 
 """

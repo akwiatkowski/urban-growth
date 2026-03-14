@@ -3,4 +3,26 @@ center_lat: 50.75606
 center_lon: 16.20588
 area_size_km: 10
 
-
+# External employment centers — Wałbrzych agglomeration, Koleje Dolnośląskie line 274
+# Sources: GUS 2023 population data, Koleje Dolnośląskie timetables
+external_cities:
+  - name: Wałbrzych
+    population: 92000
+    jobs: 25000
+    train_time_min: 10   # KD line 274: Boguszów-Gorce → Wałbrzych Główny
+    car_time_min: 15     # ~10 km via DK35
+  - name: Świdnica
+    population: 56000
+    jobs: 22000
+    train_time_min: ~    # no practical direct train — line 266 doesn't connect
+    car_time_min: 30     # ~22 km via Świebodzice
+  - name: Wrocław
+    population: 674000
+    jobs: 293000
+    train_time_min: 90   # KD: Boguszów-Gorce → Wrocław Główny
+    car_time_min: 75     # ~80 km via S5/DK35
+  - name: Dzierżoniów
+    population: 28700
+    jobs: 8500
+    train_time_min: ~    # no direct train — separate railway corridor
+    car_time_min: 40     # ~37 km via Świdnica

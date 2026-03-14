@@ -82,9 +82,18 @@ Base.@kwdef mutable struct SimConfig
     relocation_rate::Float64 = 0.10   # max fraction relocating per step
 
     # Transport
-    bus_reoptimize_interval::Int = 4  # re-optimize routes every 4 steps (annually)
+    bus_reoptimize_interval::Int = 2  # re-optimize routes every 2 steps (semi-annually)
+    mode_stability_threshold::Float64 = 0.6  # min fraction of stable agents to allow optimization
     bus_stop_spacing_m::Float64 = 500.0
     bus_budget::Float64 = 100000.0    # annual transit budget (PLN)
+
+    # Dynamic budget formula: budget = base + per_capita × pop + per_passenger × daily_riders
+    # Uses grid population (real-world count from OSM buildings, not agent count).
+    # Activated when any BUS_BUDGET_BASE/PER_CAPITA/PER_PASSENGER ENV var is set.
+    bus_budget_base::Float64 = 80_000.0        # fixed overhead (depot, admin, PLN/year)
+    bus_budget_per_capita::Float64 = 15.0      # PLN per person per year
+    bus_budget_per_passenger::Float64 = 10.0   # PLN per daily rider per year
+    bus_budget_dynamic::Bool = false            # true activates dynamic formula
     bus_f_min::Float64 = 2.0          # min frequency (trips/day) if route active
     bus_f_max::Float64 = 20.0         # max frequency (trips/day)
     bus_cost_per_trip_km::Float64 = 15.0  # PLN per trip-km
@@ -104,6 +113,23 @@ Base.@kwdef mutable struct SimConfig
     transfer_penalty_min::Float64 = 5.0    # psychological + wait cost per transfer (min)
     max_transfers::Int = 1                  # max allowed transfers
     transfer_walk_max_m::Float64 = 200.0   # max walk distance between transfer stops
+
+    # Phase 14B: Ridership feedback loop
+    # Coverage blending α decays from 1.0 to alpha_min over optimization cycles.
+    # At α=1.0, coverage is pure population proximity; at α=0.5, half comes from
+    # observed ridership data (boardings+alightings from previous simulation steps).
+    ridership_blend_alpha_min::Float64 = 0.5   # min weight for population coverage
+    ridership_blend_decay::Float64 = 0.1       # alpha decay per optimization cycle
+
+    # Phase 14C: Transfer coverage discount
+    # Routes with all shared stops (transfer-dependent) get discounted coverage.
+    # Range: [transfer_coverage_discount, 1.0]. 0.6 = 40% discount for pure transfer routes.
+    transfer_coverage_discount::Float64 = 0.6
+
+    # Phase 14D: Demand-responsive frequency
+    # Small MILP weight nudging peak frequency allocation toward high-demand routes.
+    # Keeps the optimizer from spreading frequency evenly regardless of ridership.
+    demand_freq_weight::Float64 = 0.001
 
     # School proximity weight (opt-in, default 0 — satisfaction formula unchanged)
     # When enabled (w_school > 0), represents households with children.

@@ -14,6 +14,7 @@ using Agents
     commute_time::Float64        # Minutes (computed from graph)
     years_at_location::Int       # Inertia factor — moving has cost
     cached_commute_km::Float64   # Graph shortest-path distance, recomputed on relocation
+    prev_commute_mode::Symbol    # Previous step's mode, for stability tracking (:none = new agent)
 end
 
 @agent struct Business(OSMAgent)

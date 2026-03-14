@@ -113,14 +113,6 @@ function urban_model_step!(model)
     end
     timings[:congestion] = _dt(t)
 
-    # Reset per-stop boarding/alighting counters for this step
-    for route in model.transit.routes
-        for stop in route.stops
-            stop.daily_boardings = 0.0
-            stop.daily_alightings = 0.0
-        end
-    end
-
     # Update economics — GPU-accelerated if Metal is available
     t = _t0()
     gpu = model.gpu_state
@@ -153,8 +145,17 @@ function urban_model_step!(model)
         rebuild_cell_caches!(model)
     end
 
-    # Bus route optimization (every bus_reoptimize_interval steps = annually)
-    if model.step_count % cfg.bus_reoptimize_interval == 0 && model.step_count > 0
+    # Compute mode stability: fraction of agents with same mode as previous step
+    mode_stability = _compute_mode_stability(model)
+    model.mode_stability = mode_stability
+
+    # Bus route optimization (gated by timing AND stability)
+    is_optim_step = model.step_count % cfg.bus_reoptimize_interval == 0 && model.step_count > 0
+    is_bootstrap = model.transit.optimization_count == 0
+    is_stable = mode_stability >= cfg.mode_stability_threshold
+    did_reevaluate = false
+
+    if is_optim_step && (is_bootstrap || is_stable)
         t = _t0()
         optimize_routes!(model)
         timings[:route_optim] = _dt(t)
@@ -168,6 +169,27 @@ function urban_model_step!(model)
         # Rebuild transit graph for transfer-based journey planning
         model.transit_graph = build_transit_graph(model)
         timings[:transit_graph] = _dt(t)
+
+        # ── Re-evaluate agents on new routes ──────────────────────────
+        # Reset counters (they reflect OLD routes from agent steps)
+        # then re-run mode choice so boarding data reflects NEW routes
+        t = _t0()
+        for route in model.transit.routes
+            for stop in route.stops
+                stop.daily_boardings = 0.0
+                stop.daily_alightings = 0.0
+            end
+        end
+        for agent in allagents(model)
+            agent isa Resident || continue
+            choose_commute_mode!(model, agent)
+            agent.commute_time = compute_commute_time(model, agent)
+            agent.satisfaction = compute_satisfaction(model, agent)
+        end
+        timings[:reevaluation] = _dt(t)
+        did_reevaluate = true
+    elseif is_optim_step && !is_stable
+        @info "Skipped route optimization (mode stability too low)" mode_stability=round(mode_stability, digits=3) threshold=cfg.mode_stability_threshold
     end
 
     # Population growth: add a few new residents per step
@@ -196,7 +218,8 @@ function urban_model_step!(model)
             commute_mode = :car,
             commute_time = 30.0,
             years_at_location = 0,
-            cached_commute_km = 0.0
+            cached_commute_km = 0.0,
+            prev_commute_mode = :none
         )
         compute_commute_distance!(model, agent)
         grid.parcels[home...].population += 1
@@ -207,4 +230,34 @@ function urban_model_step!(model)
     t = _t0()
     collect_metrics!(model)
     timings[:metrics] = _dt(t)
+
+    # Reset per-stop boarding/alighting counters AFTER model step completes.
+    # Skip if re-evaluation already reset+repopulated counters with fresh data.
+    if !did_reevaluate
+        for route in model.transit.routes
+            for stop in route.stops
+                stop.daily_boardings = 0.0
+                stop.daily_alightings = 0.0
+            end
+        end
+    end
+end
+
+"""
+    _compute_mode_stability(model) -> Float64
+
+Fraction of agents whose commute_mode is the same as prev_commute_mode.
+New agents (prev_commute_mode == :none) are excluded from the count.
+Returns 1.0 if no trackable agents exist (allows optimization to proceed).
+"""
+function _compute_mode_stability(model)
+    total = 0
+    stable = 0
+    for agent in allagents(model)
+        agent isa Resident || continue
+        agent.prev_commute_mode == :none && continue  # skip new agents
+        total += 1
+        agent.commute_mode == agent.prev_commute_mode && (stable += 1)
+    end
+    return total > 0 ? stable / total : 1.0
 end

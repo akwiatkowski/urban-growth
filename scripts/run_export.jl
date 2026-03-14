@@ -10,9 +10,12 @@ Environment variables:
 - STEPS: number of simulation steps (default: 80)
 - SEED:  random seed (default: 42)
 - BUS_BUDGET: annual transit budget in PLN (default: 100000)
+- FRAMES: if non-empty, render per-step animation frames → MP4 (skips normal export)
+- RES:    frame resolution — "4k" for 3840×3840, default 1080×1080
 
 Usage:
     LOCATION=strzelno STEPS=100 SEED=42 mise exec -- julia --project=. scripts/run_export.jl
+    LOCATION=pobiedziska FRAMES=1 STEPS=80 mise exec -- julia --project=. scripts/run_export.jl
 """
 
 # CairoMakie MUST be loaded before any other Makie backend
@@ -20,6 +23,7 @@ using CairoMakie
 using OSMMakie
 using LightOSM
 using Agents
+using Dates
 using UrbanGrowth
 
 # Include export modules (not part of the main UrbanGrowth module to avoid
@@ -50,18 +54,34 @@ include(joinpath(EXPORT_DIR, "export_data.jl"))
 include(joinpath(EXPORT_DIR, "export_report.jl"))
 include(joinpath(EXPORT_DIR, "export_schematic.jl"))
 include(joinpath(EXPORT_DIR, "export_all.jl"))
+include(joinpath(EXPORT_DIR, "export_frame.jl"))
 
 # Parse environment variables
 location = get(ENV, "LOCATION", "pobiedziska")
 steps = parse(Int, get(ENV, "STEPS", "80"))
 seed = parse(Int, get(ENV, "SEED", "42"))
 bus_budget = parse(Float64, get(ENV, "BUS_BUDGET", "100000"))
+frames_mode = get(ENV, "FRAMES", "") != ""
+frame_res = lowercase(get(ENV, "RES", "1080"))
+frame_size = frame_res == "4k" ? 3840 : parse(Int, frame_res)
 
-@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget
+@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget frames=frames_mode resolution=frame_size
 
 # Initialize model
 cfg = load_config(location)
 cfg.bus_budget = bus_budget
+
+# Dynamic budget: activated when any formula ENV var is set.
+# When BUS_BUDGET is set without formula vars, uses flat mode (no dynamic recomputation).
+if haskey(ENV, "BUS_BUDGET_BASE") || haskey(ENV, "BUS_BUDGET_PER_CAPITA") || haskey(ENV, "BUS_BUDGET_PER_PASSENGER")
+    cfg.bus_budget_base = parse(Float64, get(ENV, "BUS_BUDGET_BASE", "80000"))
+    cfg.bus_budget_per_capita = parse(Float64, get(ENV, "BUS_BUDGET_PER_CAPITA", "15"))
+    cfg.bus_budget_per_passenger = parse(Float64, get(ENV, "BUS_BUDGET_PER_PASSENGER", "10"))
+    cfg.bus_budget_dynamic = true
+    # Initial budget = base only (ridership starts at 0, pop added in first optimize_routes!)
+    cfg.bus_budget = cfg.bus_budget_base
+    @info "Dynamic budget enabled" base=cfg.bus_budget_base per_capita=cfg.bus_budget_per_capita per_passenger=cfg.bus_budget_per_passenger
+end
 model = initialize_model(; seed=seed, cfg=cfg)
 
 # Load OSM graph for map rendering (CairoMakie compatible)
@@ -71,6 +91,23 @@ osm_graph = graph_from_file(osm_path;
     weight_type = :distance,
     precompute_dijkstra_states = false
 )
+
+# Output base directory
+output_base = joinpath(@__DIR__, "..", "output")
+
+# For frames mode: create timestamped output dir (same structure as export_all)
+# so frames land inside e.g. output/pobiedziska/20260314_120000-000080/frames/
+if frames_mode
+    timestamp = Dates.format(Dates.now(), "yyyymmdd_HHMMSS")
+    step_padded = lpad(steps, 6, '0')
+    output_dir = joinpath(output_base, location, "$(timestamp)-$(step_padded)")
+    frames_dir = joinpath(output_dir, "frames")
+    mkpath(frames_dir)
+    @info "Animation mode: rendering frames to $frames_dir"
+else
+    frames_dir = ""
+    output_dir = ""
+end
 
 # Run simulation with per-step timing
 @info "Running simulation..." total_steps=steps
@@ -99,13 +136,35 @@ for i in 1:steps
     end
     breakdown = isempty(parts) ? "" : "  [$(join(parts, ", "))]"
     @info "Step $i/$steps ($(round(dt_ms, digits=1)) ms$is_optim)$breakdown" population=pop satisfaction=sat
+
+    # Render animation frame after each step
+    if frames_mode
+        t_frame = time_ns()
+        export_frame(model, frames_dir, i; osm_graph=osm_graph, resolution=frame_size)
+        frame_ms = (time_ns() - t_frame) / 1e6
+        @info "  Frame $i rendered ($(round(frame_ms, digits=1)) ms)"
+    end
 end
 avg_ms = round(sum(step_times) / length(step_times), digits=1)
 max_ms = round(maximum(step_times), digits=1)
 min_ms = round(minimum(step_times), digits=1)
 @info "Step timing" avg_ms=avg_ms min_ms=min_ms max_ms=max_ms total_s=round(sum(step_times)/1000, digits=1)
 
-# Export everything
-output_dir = export_all(model, osm_graph;
-    base_dir=joinpath(@__DIR__, "..", "output"))
-println("\nExport complete: $output_dir")
+if frames_mode
+    # Stitch frames into MP4 via ffmpeg (output alongside frames in timestamped dir)
+    mp4_path = joinpath(output_dir, "population_transport.mp4")
+    frame_pattern = joinpath(frames_dir, "population_transport_%04d.png")
+    ffmpeg_cmd = `ffmpeg -y -framerate 10 -start_number 1
+        -i $frame_pattern
+        -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p
+        $mp4_path`
+    @info "Stitching frames into MP4..." output=mp4_path
+    run(ffmpeg_cmd)
+    println("\nAnimation complete: $mp4_path")
+    println("Frames: $frames_dir")
+else
+    # Export everything (normal mode)
+    output_dir = export_all(model, osm_graph;
+        base_dir=output_base)
+    println("\nExport complete: $output_dir")
+end

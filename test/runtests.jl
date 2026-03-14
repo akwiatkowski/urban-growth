@@ -983,7 +983,7 @@ using UrbanGrowth
             @test !isempty(sharing)
 
             # Test offset computation
-            offset_coords = compute_offset_routes(transit.routes, model.osm_graph_drive)
+            (offset_coords, _) = compute_offset_routes(transit.routes, model.osm_graph_drive)
             @test !isempty(offset_coords)
 
             # Each active route should have offset coordinates
@@ -1199,7 +1199,7 @@ using UrbanGrowth
     @testset "BusRoute Name Field" begin
         stops = [BusStop(1, 52.0, 17.0, "Start"), BusStop(2, 52.1, 17.1, "End")]
         route = BusRoute(1, "Start → End", stops, Int[], 5.0, 10.0, 100.0, true,
-                         :loop, 2.0, 1.0)
+                         :loop, 2.0, 1.0, 0.0)
         @test route.name == "Start → End"
         @test route.id == 1
         @test route.route_type == :loop
@@ -1331,7 +1331,8 @@ using UrbanGrowth
         sheds = model.walking_sheds
 
         # Walking sheds should be populated after steps (optimize_routes! triggers it)
-        @test sheds isa Dict{Int, Set{Tuple{Int,Int}}}
+        # Values are Dict{cell => walk_distance_km}
+        @test sheds isa Dict{Int, Dict{Tuple{Int,Int}, Float64}}
 
         transit = model.transit
         stops = all_unique_stops(transit)
@@ -1342,12 +1343,14 @@ using UrbanGrowth
                 @test haskey(sheds, stop.node_id)
             end
 
-            # Walking shed cells should be a subset of all grid cells
+            # Walking shed cells should be a subset of all grid cells, distances positive
             grid = model.zone_grid
             for (nid, cells) in sheds
-                for (r, c) in cells
+                for ((r, c), dist) in cells
                     @test 1 <= r <= grid.rows
                     @test 1 <= c <= grid.cols
+                    @test dist >= 0.0   # walk distance in km
+                    @test dist <= 1.5   # max reasonable walk distance (bus 0.5km, train 1.0km)
                 end
             end
 
@@ -1413,14 +1416,14 @@ using UrbanGrowth
         # daily_trips should compute from peak + offpeak
         stops = [BusStop(1, 52.0, 17.0, "A"), BusStop(2, 52.1, 17.1, "B")]
         route = BusRoute(1, "A→B", stops, Int[], 0.0, 10.0, 50.0, true,
-                         :loop, 3.0, 1.5)
+                         :loop, 3.0, 1.5, 0.0)
         dt = daily_trips(route, cfg)
         # 3.0 * 4.0 + 1.5 * 12.0 = 12.0 + 18.0 = 30.0
         @test dt ≈ 30.0
 
         # Fallback: when peak/offpeak are zero, use route.frequency
         route_legacy = BusRoute(2, "C→D", stops, Int[], 12.0, 10.0, 50.0, true,
-                                :loop, 0.0, 0.0)
+                                :loop, 0.0, 0.0, 0.0)
         @test daily_trips(route_legacy, cfg) ≈ 12.0
 
         # After optimization, routes should have peak >= offpeak frequencies
@@ -1585,8 +1588,8 @@ using UrbanGrowth
         s3 = BusStop(200, 52.4900, 17.0800, "Dworzec")
         s4 = BusStop(300, 52.5100, 17.1100, "Far Stop")  # > 200m from all
 
-        r1 = BusRoute(1, "R1", [s1, s3], Int[], 12.0, 1.0, 100.0, false, :loop, 3.0, 1.0)
-        r2 = BusRoute(2, "R2", [s2, s4], Int[], 12.0, 1.0, 80.0, false, :radial, 3.0, 1.0)
+        r1 = BusRoute(1, "R1", [s1, s3], Int[], 12.0, 1.0, 100.0, false, :loop, 3.0, 1.0, 0.0)
+        r2 = BusRoute(2, "R2", [s2, s4], Int[], 12.0, 1.0, 80.0, false, :radial, 3.0, 1.0, 0.0)
 
         mf = MapFeatures()
         UrbanGrowth._merge_nearby_stops!([r1, r2], mf)
@@ -1600,7 +1603,7 @@ using UrbanGrowth
 
         # Consecutive duplicates removed within a route
         s5 = BusStop(102, 52.47812, 17.07558, "R-S3")  # ~14m from s1
-        r3 = BusRoute(3, "R3", [s1, s5], Int[], 12.0, 1.0, 50.0, false, :feeder, 2.0, 1.0)
+        r3 = BusRoute(3, "R3", [s1, s5], Int[], 12.0, 1.0, 50.0, false, :feeder, 2.0, 1.0, 0.0)
         UrbanGrowth._merge_nearby_stops!([r3], mf)
         # Both s1 and s5 map to the same canonical → consecutive dup removed
         @test length(r3.stops) == 1
@@ -1777,5 +1780,102 @@ using UrbanGrowth
         @test UrbanGrowth._ring_index(7.0, boundaries) == 4   # 5+ km
         @test UrbanGrowth._ring_index(0.0, boundaries) == 1   # edge: exactly 0
         @test UrbanGrowth._ring_index(1.0, boundaries) == 2   # edge: exactly at boundary
+    end
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # Phase 15: Dynamic Budget, Stability Gate, Agent Re-evaluation
+    # ═══════════════════════════════════════════════════════════════════════
+
+    @testset "Dynamic Budget Config Defaults" begin
+        cfg = SimConfig()
+        @test cfg.bus_budget_base == 80_000.0
+        @test cfg.bus_budget_per_capita == 15.0
+        @test cfg.bus_budget_per_passenger == 10.0
+        @test cfg.bus_budget_dynamic == false
+        @test cfg.mode_stability_threshold == 0.6
+    end
+
+    @testset "Dynamic Budget Computation" begin
+        model = initialize_model(; seed=42)
+
+        # Dynamic budget disabled → no change
+        old_budget = model.config.bus_budget
+        UrbanGrowth.compute_dynamic_budget!(model)
+        @test model.config.bus_budget == old_budget
+
+        # Enable dynamic budget and compute
+        model.config.bus_budget_dynamic = true
+        model.config.bus_budget_base = 50_000.0
+        model.config.bus_budget_per_capita = 10.0
+        model.config.bus_budget_per_passenger = 5.0
+
+        UrbanGrowth.compute_dynamic_budget!(model)
+
+        # Budget should be base + per_capita × pop + per_passenger × ridership
+        grid = model.zone_grid
+        pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)
+        daily_ridership = sum(
+            s.daily_boardings for r in model.transit.routes if r.active
+            for s in r.stops; init=0.0)
+        expected = 50_000.0 + 10.0 * pop + 5.0 * daily_ridership
+        @test model.config.bus_budget ≈ expected
+        @test model.config.bus_budget > 50_000.0  # pop > 0 → budget > base
+    end
+
+    @testset "Mode Stability Computation" begin
+        model = initialize_model(; seed=42)
+
+        # After init, all agents have prev_commute_mode = :none
+        # → should return 1.0 (no trackable agents, allow optimization)
+        stability = UrbanGrowth._compute_mode_stability(model)
+        @test stability == 1.0
+
+        # After one step, prev_commute_mode is set by choose_commute_mode!
+        # Run agent steps so prev_commute_mode gets populated
+        Agents.step!(model, 1)
+
+        # Now agents have prev modes set, stability should be computable
+        stability = UrbanGrowth._compute_mode_stability(model)
+        @test 0.0 <= stability <= 1.0
+
+        # After second step with same conditions, stability should be high
+        Agents.step!(model, 1)
+        stability2 = UrbanGrowth._compute_mode_stability(model)
+        @test 0.0 <= stability2 <= 1.0
+    end
+
+    @testset "Mode Stability + Budget Metrics Tracked" begin
+        model = initialize_model(; seed=42)
+        @test haskey(model.metrics_history, :mode_stability)
+        @test haskey(model.metrics_history, :bus_budget_effective)
+
+        for _ in 1:4
+            Agents.step!(model, 1)
+        end
+
+        @test length(model.metrics_history[:mode_stability]) == 4
+        @test length(model.metrics_history[:bus_budget_effective]) == 4
+        @test all(x -> 0.0 <= x <= 1.0, model.metrics_history[:mode_stability])
+        @test all(x -> x >= 0.0, model.metrics_history[:bus_budget_effective])
+    end
+
+    @testset "Prev Commute Mode Tracking" begin
+        model = initialize_model(; seed=42)
+
+        # All agents start with prev_commute_mode = :none
+        for agent in allagents(model)
+            agent isa Resident || continue
+            @test agent.prev_commute_mode == :none
+            break
+        end
+
+        # After one step, prev_commute_mode should be set
+        Agents.step!(model, 1)
+        for agent in allagents(model)
+            agent isa Resident || continue
+            @test agent.prev_commute_mode != :none
+            @test agent.prev_commute_mode in (:car, :bus, :walk, :cycle, :train)
+            break
+        end
     end
 end

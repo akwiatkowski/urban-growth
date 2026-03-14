@@ -1,4 +1,4 @@
-.PHONY: run compare deps test clean headless export format format-check lint lint-quick sweep
+.PHONY: run compare deps test clean headless export format format-check lint lint-quick sweep budget-analysis carfree-analysis
 
 # Launch interactive dashboard with GLMakie (default: pobiedziska)
 run:
@@ -41,6 +41,14 @@ export:
 sweep:
 	mise exec -- julia --project=. scripts/run_budget_sweep.jl
 
+# Enhanced budget sweep (coarse + zoom around knee + stability panel)
+budget-analysis:
+	ENHANCED=1 mise exec -- julia --project=. scripts/run_budget_sweep.jl
+
+# Car-free society analysis (2-stage: broad sweep + deep runs + policy packages)
+carfree-analysis:
+	mise exec -- julia --project=. scripts/run_carfree_analysis.jl
+
 # ── Code quality ──────────────────────────────────────────────────────────────
 
 # Format all Julia source files in-place (src/, test/, scripts/)
@@ -79,11 +87,14 @@ clean:
 %-run:
 	LOCATION=$* mise exec -- julia --project=. scripts/run_simulation.jl
 
-%-export:
-	LOCATION=$* mise exec -- julia --project=. scripts/run_export.jl
-
 %-long-export:
 	LOCATION=$* STEPS=400 mise exec -- julia --project=. scripts/run_export.jl
+
+%-frames:
+	LOCATION=$* FRAMES=1 STEPS=80 mise exec -- julia --project=. scripts/run_export.jl
+
+%-export:
+	LOCATION=$* mise exec -- julia --project=. scripts/run_export.jl
 
 %-headless:
 	LOCATION=$* mise exec -- julia --project=. -e '\

@@ -168,13 +168,13 @@ function _handle_stop_click!(state::StopInspectorState, model, ax,
 
     # ── Nearby POIs within walking shed ──────────────────────────────────
     sheds = model.walking_sheds
-    shed_cells = get(sheds, stop.node_id, Set{Tuple{Int,Int}}())
+    shed_cells = get(sheds, stop.node_id, Dict{Tuple{Int,Int}, Float64}())
     poi_counts = Dict{Symbol, Int}()
     if !isempty(shed_cells)
         for pf in model.map_features.points
             gc = UrbanGrowth.latlon_to_grid(grid, pf.lat, pf.lon)
             gc === nothing && continue
-            if gc in shed_cells
+            if haskey(shed_cells, gc)
                 poi_counts[pf.feature_type] = get(poi_counts, pf.feature_type, 0) + 1
             end
         end
@@ -243,7 +243,7 @@ function _handle_stop_click!(state::StopInspectorState, model, ax,
 
     if !isempty(shed_cells) && length(shed_cells) >= 3
         pts = Tuple{Float64,Float64}[]
-        for (r, c) in shed_cells
+        for ((r, c), _d) in shed_cells
             p = grid.parcels[r, c]
             push!(pts, (p.center_lon, p.center_lat))
         end

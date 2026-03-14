@@ -3,3 +3,28 @@ center_lat: 49.43939
 center_lon: 21.80591
 area_size_km: 16
 
+# External employment centers — remote Bieszczady, no railway access
+# Sources: GUS 2023 population data, road distance estimates
+# Note: Jaśliska has NO train station — all connections are car/bus only
+external_cities:
+  - name: Krosno
+    population: 44000
+    jobs: 18500
+    train_time_min: ~    # no practical train — nearest station 40+ min drive
+    car_time_min: 37     # ~34 km via Dukla/DK19
+  - name: Sanok
+    population: 35000
+    jobs: 14000
+    train_time_min: ~    # would need to drive to Sanok station first
+    car_time_min: 49     # ~45 km via Rymanów
+  - name: Rzeszów
+    population: 198000
+    jobs: 99000
+    train_time_min: ~    # impractical — drive to Sanok + 2.5h train
+    car_time_min: 90     # ~100 km via Krosno
+  - name: Ustrzyki Dolne
+    population: 9000
+    jobs: 3500
+    train_time_min: ~    # no railway
+    car_time_min: 95     # ~80 km via Sanok-Zagórz-Lesko
+

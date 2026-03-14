@@ -81,17 +81,15 @@ Falls back to stop coordinates if path_nodes is empty.
 function _route_path_coords(route::BusRoute, model)
     osm_graph = model.osm_graph_drive
 
-    if !isempty(route.path_nodes)
-        lons = Float64[]
-        lats = Float64[]
-        for nid in route.path_nodes
-            if haskey(osm_graph.nodes, nid)
-                nd = osm_graph.nodes[nid]
-                push!(lons, nd.location.lon)
-                push!(lats, nd.location.lat)
-            end
+    if !isempty(route.path_nodes) && length(route.path_nodes) >= 2
+        # Expand graph vertices to full way geometry (intermediate road nodes)
+        # so routes follow real road curves instead of straight-line jumps
+        expanded = expand_path_geometry(route.path_nodes, osm_graph)
+        if length(expanded) >= 2
+            lons = [c[1] for c in expanded]
+            lats = [c[2] for c in expanded]
+            return (lons, lats)
         end
-        return (lons, lats)
     end
 
     # Fallback: straight lines between stops
@@ -112,21 +110,22 @@ function draw_bus_routes!(ax, model)
     osm_graph = model.osm_graph_drive
 
     # Compute offset coordinates for all active routes
-    offset_coords = compute_offset_routes(transit.routes, osm_graph)
+    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_graph)
 
     for (i, route) in enumerate(transit.routes)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
+        lw = 3 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
 
         # Use offset coordinates if available, fallback to raw path
         if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
             lons = [c[1] for c in offset_coords[i]]
             lats = [c[2] for c in offset_coords[i]]
-            lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
+            lines!(ax, lons, lats; color = color, linewidth = lw, alpha = 0.8)
         else
             lons, lats = _route_path_coords(route, model)
             if length(lons) >= 2
-                lines!(ax, lons, lats; color = color, linewidth = 3, alpha = 0.8)
+                lines!(ax, lons, lats; color = color, linewidth = lw, alpha = 0.8)
             end
         end
     end

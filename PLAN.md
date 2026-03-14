@@ -1364,6 +1364,65 @@ densities or with tuned `road_capacity_per_km`. The feedback loop is structurall
 
 ---
 
+## Phase 14: Route Optimizer Realism ✅
+
+All sub-features (A-F) implemented. Tests: 74,440 passing.
+
+### Feature A: Network-Based Walk Distances ✅
+- [x] A1: Changed `WalkingShedMap` type from `Dict{Int, Set{…}}` to `Dict{Int, Dict{…, Float64}}`
+- [x] A2: `compute_walk_shed()` stores min walk distance per cell (km)
+- [x] A3: Updated all 14 consumer sites (Set → Dict iteration, membership → haskey)
+- [x] A4: `transit_travel_time()` uses actual walk distances per origin/dest stop
+- [x] A5: `_compute_bus_time()` accepts `walk_to_stop_km` kwarg, `_nearest_stop_walk_km()` helper
+- [x] A6: `update_transit_scores!()` applies `exp(-walk_dist / 0.3)` distance decay
+
+### Feature B: Ridership Feedback Loop ✅
+- [x] B1: Added `TransitSystem.optimization_count` and `BusRoute.observed_ridership` fields
+- [x] B2: `optimize_routes!()` captures boardings+alightings before MILP
+- [x] B3: Coverage blending: α decays from 1.0 to 0.5 over cycles
+- [x] B4: `observed_ridership` propagated to incumbent routes
+- [x] B5: Config params: `ridership_blend_alpha_min`, `ridership_blend_decay`
+
+### Feature C: Transfer Penalty in Coverage Scoring ✅
+- [x] C1: `_compute_transfer_discounts()` — shared-stop fraction → discount
+- [x] C2: Applied transfer discounts to coverage vector before MILP
+- [x] C3: Config param: `transfer_coverage_discount = 0.6`
+
+### Feature D: Demand-Responsive Frequency ✅
+- [x] D1: Demand weights in MILP objective from observed ridership
+- [x] D2: Config param: `demand_freq_weight = 0.001`
+
+### Feature E: Route Extension/Truncation ✅
+- [x] E1: Truncation: ≥2 consecutive dead-tail interior stops → trim
+- [x] E2: Extension: scan 500m–1km beyond terminal for uncovered pop ≥ 20
+- [x] E3: One structural mutation per route per cycle (`mutated_structure` flag)
+- [x] E4: Cost recalculated after structural changes
+
+### Feature F: Rich JSON Export ✅
+- [x] F1: Route data with per-stop ridership + walking shed stats
+- [x] F2: Optimizer diagnostics section
+- [x] F3: Walking shed summary with distance band coverage
+- [x] F4: Transit graph summary with transfer pairs
+- [x] F5: Expanded config section with all transport parameters
+
+### Files Modified
+| File | Changes |
+|------|---------|
+| `src/transport/walking_shed.jl` | Type alias, distance storage |
+| `src/types/transport.jl` | `observed_ridership`, `optimization_count` fields |
+| `src/types/config.jl` | 4 new optimizer parameters |
+| `src/transport/bus_optimizer.jl` | Distance decay, ridership blend, transfer discounts, demand weights, extension/truncation |
+| `src/transport/bus_heuristic.jl` | Distance-weighted ridership, constructors |
+| `src/transport/transit_graph.jl` | Real walk distances in transit_travel_time |
+| `src/transport/route_analysis.jl` | Dict iteration + membership |
+| `src/agents/resident.jl` | `_nearest_stop_walk_km`, `_compute_bus_time` kwarg |
+| `src/export/export_maps.jl` | Dict iteration |
+| `src/visualization/stop_inspector.jl` | Dict iteration |
+| `src/export/export_data.jl` | Rich JSON export (F1-F5) |
+| `test/runtests.jl` | Type check + constructor updates |
+
+---
+
 ## Future — Agent Demographics + Dynamic Work Assignment
 
 These are significant model extensions that would add realism but require
@@ -1415,3 +1474,22 @@ creation. In a 20-year simulation this is unrealistic.
 **Impact:** Commute patterns would evolve organically as employment centers
 shift. Combined with bidirectional land transitions (12F), this could model
 suburbanization of employment (edge cities).
+
+## Phase 15: Dynamic Budget, Agent Re-evaluation, Stability Gate, Car-Free Analysis
+
+**Goal**: Answer whether a car-free rural society is achievable.
+
+- [x] A1: Config — `bus_budget_base`, `bus_budget_per_capita`, `bus_budget_per_passenger`, `bus_budget_dynamic`, `mode_stability_threshold`
+- [x] A2: `prev_commute_mode` field on Resident agent (tracks mode stability)
+- [x] A3: All `add_agent!` calls include `prev_commute_mode = :none`
+- [x] A4: `mode_stability` model property + `mode_stability`/`bus_budget_effective` metrics history
+- [x] B1: `compute_dynamic_budget!(model)` — formula: base + per_capita × grid_pop + per_passenger × daily_ridership
+- [x] B2: `choose_commute_mode!` saves `prev_commute_mode` before re-evaluating
+- [x] B3: Stability gate in `urban_model_step!` — optimization only runs when mode stability ≥ threshold (0.6). Post-optimization re-evaluation resets counters and re-runs agent mode choice so boarding data reflects NEW routes.
+- [x] B4: `collect_metrics!` tracks `mode_stability` and `bus_budget_effective`
+- [x] C1: ENV var interface in `run_export.jl` — `BUS_BUDGET_BASE`, `BUS_BUDGET_PER_CAPITA`, `BUS_BUDGET_PER_PASSENGER`
+- [x] E1: Tests — dynamic budget arithmetic, mode stability computation, prev_commute_mode tracking, metrics tracked (60,522 tests pass)
+- [x] E2: `export_data.jl` — exports new config fields
+- [x] D1: Enhanced `run_budget_sweep.jl` — `ENHANCED=1` adds zoom pass around knee + stability panel + threshold report
+- [x] D2: New `run_carfree_analysis.jl` — Stage 1 (broad 30-run sweep) + Stage 2 (deep runs + policy packages) + JSON/MD/SVG output
+- [x] D3: Makefile targets — `budget-analysis`, `carfree-analysis`

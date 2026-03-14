@@ -3,3 +3,27 @@ center_lat: 50.29688
 center_lon: 16.65182
 area_size_km: 16
 
+# External employment centers — Kłodzko Valley, Koleje Dolnośląskie line 276
+# Sources: GUS 2023 population data, Koleje Dolnośląskie timetables
+external_cities:
+  - name: Kłodzko
+    population: 25000
+    jobs: 10000
+    train_time_min: 11   # KD: Bystrzyca Kłodzka → Kłodzko Miasto
+    car_time_min: 18     # ~16 km via DK33
+  - name: Wrocław
+    population: 675000
+    jobs: 290000
+    train_time_min: 105  # KD: Bystrzyca Kłodzka → Wrocław Główny
+    car_time_min: 100    # ~104 km via S8/A8
+  - name: Nowa Ruda
+    population: 20000
+    jobs: 3300
+    train_time_min: ~    # no direct train — separate branch, transfer in Kłodzko
+    car_time_min: 40     # ~40 km via DW381/DK33
+  - name: Świdnica
+    population: 51000
+    jobs: 20000
+    train_time_min: ~    # no practical connection — ~2h38 with transfer
+    car_time_min: 60     # ~56 km via DK33/DW382
+

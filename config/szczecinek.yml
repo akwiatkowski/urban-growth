@@ -2,3 +2,22 @@ name: Szczecinek
 center_lat: 53.70875
 center_lon: 16.69460
 area_size_km: 16
+
+# External employment centers — mid-Pomerania, on PKP main line
+# Sources: GUS 2023 population data, PKP/Polregio timetables
+external_cities:
+  - name: Koszalin
+    population: 106000
+    jobs: 45000
+    train_time_min: 75   # Polregio: Szczecinek → Koszalin (~55 km)
+    car_time_min: 65     # ~55 km via DK11
+  - name: Piła
+    population: 70000
+    jobs: 28000
+    train_time_min: 55   # IC/Polregio: Szczecinek → Piła (~76 km)
+    car_time_min: 68     # ~76 km via DK11/DK180
+  - name: Szczecin
+    population: 390000
+    jobs: 170000
+    train_time_min: 160  # IC: Szczecinek → Szczecin Główny (~175 km)
+    car_time_min: 143    # ~175 km via S6/S3

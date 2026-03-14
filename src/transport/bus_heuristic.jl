@@ -21,6 +21,7 @@ function generate_candidate_routes(model)
     cfg = model.config
     grid = model.zone_grid
     osm_graph = model.osm_graph_drive
+    bus_w = model.bus_weights
 
     od, srows, scols = compute_od_matrix(model)
     top_pairs = top_od_pairs(od, cfg.max_candidate_routes * 3)
@@ -70,11 +71,15 @@ function generate_candidate_routes(model)
         # Order anchors as a loop using nearest-neighbor TSP heuristic
         ordered = _nearest_neighbor_tsp(anchor_nodes, osm_graph)
 
-        # Connect consecutive anchors via shortest path on drive graph
+        # Connect consecutive anchors via shortest path on bus-suitable roads.
+        # If a direct segment fails (no bus-suitable path), bridge from the
+        # current path endpoint to the next anchor. This avoids gaps that
+        # would render as straight lines through non-road areas.
         path_nodes = Int[]
         for i in 1:length(ordered)
             j = mod1(i + 1, length(ordered))  # wrap around for loop
-            segment = shortest_path_nodes(osm_graph, ordered[i], ordered[j])
+            from_node = isempty(path_nodes) ? ordered[i] : path_nodes[end]
+            segment = shortest_path_nodes(osm_graph, from_node, ordered[j]; weights=bus_w)
             if !isempty(segment)
                 # Avoid duplicating the junction node between segments
                 if !isempty(path_nodes) && !isempty(segment) && path_nodes[end] == segment[1]
@@ -83,8 +88,12 @@ function generate_candidate_routes(model)
                     append!(path_nodes, segment)
                 end
             end
+            # If segment is empty, anchor j is unreachable via bus roads — skip it.
+            # Next iteration will try from path_nodes[end] to ordered[j+1].
         end
 
+        # Validate: remove any remaining gaps so routes never have straight-line shortcuts
+        path_nodes = validate_path_continuity(path_nodes, osm_graph)
         isempty(path_nodes) && continue
 
         # Place stops along the path using greedy coverage
@@ -112,7 +121,8 @@ function generate_candidate_routes(model)
             false,
             :loop,                # route_type
             cfg.bus_f_min_peak,   # peak_frequency (set by optimizer)
-            cfg.bus_f_min_offpeak # offpeak_frequency (set by optimizer)
+            cfg.bus_f_min_offpeak, # offpeak_frequency (set by optimizer)
+            0.0                   # observed_ridership (Phase 14B)
         )
         route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
 
@@ -169,6 +179,58 @@ function _nearest_neighbor_tsp(nodes::Vector{Int}, osm_graph)
     end
 
     return [nodes[i] for i in order]
+end
+
+"""
+    validate_path_continuity(path_nodes, osm_graph) -> Vector{Int}
+
+Verify that every consecutive pair of nodes in path_nodes has a valid edge
+in the graph. If a gap is found (no edge between consecutive nodes), keep
+only the longest connected sub-path.
+
+This ensures bus routes NEVER have straight-line shortcuts through non-road areas.
+Gaps can occur when bus-weight filtering blocks the only road between two anchors.
+"""
+function validate_path_continuity(path_nodes::Vector{Int}, osm_graph)
+    length(path_nodes) < 2 && return path_nodes
+
+    # Find all gap positions (consecutive nodes without a graph edge)
+    gaps = Int[]
+    for i in 1:(length(path_nodes) - 1)
+        nid_a = path_nodes[i]
+        nid_b = path_nodes[i + 1]
+        idx_a = get(osm_graph.node_to_index, nid_a, nothing)
+        idx_b = get(osm_graph.node_to_index, nid_b, nothing)
+        if idx_a === nothing || idx_b === nothing
+            push!(gaps, i)
+        else
+            w = osm_graph.weights[idx_a, idx_b]
+            if w <= 0.0 || isinf(w)
+                push!(gaps, i)
+            end
+        end
+    end
+
+    isempty(gaps) && return path_nodes  # no gaps, path is clean
+
+    # Split at gaps, keep longest connected segment
+    # Segment boundaries: [1, gap1], [gap1+1, gap2], ..., [gapN+1, end]
+    segments = UnitRange{Int}[]
+    prev = 1
+    for g in gaps
+        if g >= prev
+            push!(segments, prev:g)
+        end
+        prev = g + 1
+    end
+    if prev <= length(path_nodes)
+        push!(segments, prev:length(path_nodes))
+    end
+
+    # Keep the longest segment
+    best = argmax(length, segments)
+    @debug "Path continuity: removed gaps" total_nodes=length(path_nodes) gaps=length(gaps) kept=length(best)
+    return path_nodes[best]
 end
 
 """
@@ -428,6 +490,7 @@ function generate_feeder_routes(model)
     cfg = model.config
     grid = model.zone_grid
     osm_graph = model.osm_graph_drive
+    bus_w = model.bus_weights
     features = model.map_features
     spatial_idx = model.spatial_index
 
@@ -473,9 +536,11 @@ function generate_feeder_routes(model)
         length(anchor_nodes) < 2 && continue
 
         # Build path: station → cluster1 → cluster2 → ... (linear, not loop)
+        # Bridge from current endpoint if direct segment fails (no bus-suitable road)
         path_nodes = Int[]
         for i in 1:(length(anchor_nodes) - 1)
-            segment = shortest_path_nodes(osm_graph, anchor_nodes[i], anchor_nodes[i + 1])
+            from_node = isempty(path_nodes) ? anchor_nodes[i] : path_nodes[end]
+            segment = shortest_path_nodes(osm_graph, from_node, anchor_nodes[i + 1]; weights=bus_w)
             if !isempty(segment)
                 if !isempty(path_nodes) && !isempty(segment) && path_nodes[end] == segment[1]
                     append!(path_nodes, segment[2:end])
@@ -484,6 +549,7 @@ function generate_feeder_routes(model)
                 end
             end
         end
+        path_nodes = validate_path_continuity(path_nodes, osm_graph)
         isempty(path_nodes) && continue
 
         # Place stops along path
@@ -507,7 +573,8 @@ function generate_feeder_routes(model)
             0.0, 0.0, false,
             :feeder,
             cfg.bus_f_min_peak,
-            cfg.bus_f_min_offpeak
+            cfg.bus_f_min_offpeak,
+            0.0  # observed_ridership
         )
         route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
         route.ridership = Float64(_estimate_route_ridership(stops, grid))
@@ -535,6 +602,7 @@ function generate_radial_routes(model)
     cfg = model.config
     grid = model.zone_grid
     osm_graph = model.osm_graph_drive
+    bus_w = model.bus_weights
     features = model.map_features
     spatial_idx = model.spatial_index
 
@@ -581,7 +649,7 @@ function generate_radial_routes(model)
         target_node == 0 && continue
 
         # Build path: center → peripheral
-        path_nodes = shortest_path_nodes(osm_graph, center_node, target_node)
+        path_nodes = shortest_path_nodes(osm_graph, center_node, target_node; weights=bus_w)
         isempty(path_nodes) && continue
 
         # Place stops
@@ -603,7 +671,8 @@ function generate_radial_routes(model)
             0.0, 0.0, false,
             :radial,
             cfg.bus_f_min_peak,
-            cfg.bus_f_min_offpeak
+            cfg.bus_f_min_offpeak,
+            0.0  # observed_ridership
         )
         route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
         route.ridership = Float64(_estimate_route_ridership(stops, grid))
@@ -631,10 +700,12 @@ function _estimate_route_ridership(stops::Vector{BusStop}, grid::ZoneGrid;
 
     for stop in stops
         if walking_sheds !== nothing && haskey(walking_sheds, stop.node_id)
-            # Network-based: use pre-computed walking shed cells
-            for (r, c) in walking_sheds[stop.node_id]
+            # Network-based: use pre-computed walking shed cells with distance decay
+            # Decay: exp(-walk_dist / 0.3) — further cells contribute less to ridership
+            for ((r, c), walk_dist) in walking_sheds[stop.node_id]
                 (r, c) in covered && continue
-                covered_pop += grid.parcels[r, c].population
+                pop = grid.parcels[r, c].population
+                covered_pop += round(Int, pop * exp(-walk_dist / 0.3))
                 push!(covered, (r, c))
             end
         else

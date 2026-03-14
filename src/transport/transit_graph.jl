@@ -139,16 +139,22 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
     origin_stops = Int[]  # indices into tg.stop_ids
     dest_stops = Int[]
 
+    # Walk distances from each stop to origin/destination zones (km)
+    origin_walk_km = Dict{Int, Float64}()   # stop_idx → walk distance to home
+    dest_walk_km = Dict{Int, Float64}()     # stop_idx → walk distance to work
+
     if !isempty(sheds)
         for (node_id, shed_cells) in sheds
             node_id < 0 && continue  # skip train station sheds
             haskey(tg.stop_to_idx, node_id) || continue
             idx = tg.stop_to_idx[node_id]
-            if home_zone in shed_cells
+            if haskey(shed_cells, home_zone)
                 push!(origin_stops, idx)
+                origin_walk_km[idx] = shed_cells[home_zone]
             end
-            if work_zone in shed_cells
+            if haskey(shed_cells, work_zone)
                 push!(dest_stops, idx)
+                dest_walk_km[idx] = shed_cells[work_zone]
             end
         end
     end
@@ -206,7 +212,10 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
         dist = fill(Inf, n)
         transfers = fill(0, n)
         prev_route = fill(0, n)  # track which route was used to reach each stop
-        dist[orig_idx] = 0.0
+        # Initialize with actual walk time from home to this origin stop
+        # walk_km / walk_speed_kmh * 60 = walk time in minutes
+        origin_walk = get(origin_walk_km, orig_idx, cfg.walk_to_stop_km)
+        dist[orig_idx] = (origin_walk / cfg.walk_speed_kmh) * 60.0
 
         # Priority queue simulation (simple version for small graphs)
         visited = falses(n)
@@ -247,10 +256,13 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
             end
         end
 
-        # Check all destination stops
+        # Check all destination stops — add actual walk egress time per dest stop
         for dest_idx in dest_stops
-            if dist[dest_idx] < best_time
-                best_time = dist[dest_idx]
+            dest_walk = get(dest_walk_km, dest_idx, cfg.walk_to_stop_km)
+            dest_walk_time = (dest_walk / cfg.walk_speed_kmh) * 60.0
+            total = dist[dest_idx] + dest_walk_time
+            if total < best_time
+                best_time = total
                 best_board = tg.stop_ids[orig_idx]
                 best_alight = tg.stop_ids[dest_idx]
                 best_transfers = transfers[dest_idx]
@@ -260,9 +272,9 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
 
     isinf(best_time) && return nothing
 
-    # Add walk access/egress time (~300m each end at 5 km/h = 3.6 min)
-    walk_access = 2.0 * (0.3 / 5.0) * 60.0
-    total_time = best_time + walk_access
+    # Origin walk time is already included in dist[orig_idx] initialization
+    # Dest walk time is added per-stop above
+    total_time = best_time
 
     return (time_min=total_time, n_transfers=best_transfers,
             board_stop_id=best_board, alight_stop_id=best_alight)

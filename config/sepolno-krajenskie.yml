@@ -3,3 +3,29 @@ center_lat: 53.45149
 center_lon: 17.53278
 area_size_km: 14
 
+# External employment centers — Krajna region, no active railway
+# Sources: GUS 2023 population data, road distance estimates
+# Note: Railway line 281 (Nakło–Sępolno–Chojnice) closed since 2000,
+#       under reconstruction — passenger service targeted for Dec 2027
+external_cities:
+  - name: Bydgoszcz
+    population: 326000
+    jobs: 160000
+    train_time_min: ~    # no train — line 281 closed, nearest station Nakło (27 km)
+    car_time_min: 57     # ~60 km via Koronowo
+  - name: Chojnice
+    population: 39000
+    jobs: 16000
+    train_time_min: ~    # no train — line 281 closed
+    car_time_min: 28     # ~31 km via DW240
+  - name: Nakło nad Notecią
+    population: 18000
+    jobs: 7500
+    train_time_min: ~    # no train — line 281 closed
+    car_time_min: 25     # ~27 km via DW241
+  - name: Piła
+    population: 70000
+    jobs: 30000
+    train_time_min: ~    # no practical train connection
+    car_time_min: 70     # ~80 km via Więcbork-Krajenka
+

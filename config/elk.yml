@@ -3,3 +3,26 @@ center_lat: 53.82452
 center_lon: 22.35591
 area_size_km: 16
 
+# External employment centers — Masurian lake district, PKP junction
+# Sources: GUS 2023 population data, PKP/Polregio timetables
+external_cities:
+  - name: Giżycko
+    population: 25500
+    jobs: 10000
+    train_time_min: 45   # Polregio: Ełk → Giżycko (line 38)
+    car_time_min: 55     # ~54 km via DK16
+  - name: Olecko
+    population: 16000
+    jobs: 6000
+    train_time_min: ~    # no passenger rail — line 41 suspended
+    car_time_min: 30     # ~31 km via DW655
+  - name: Suwałki
+    population: 68000
+    jobs: 28000
+    train_time_min: ~    # no practical direct train — line 39/41 closed
+    car_time_min: 50     # ~55 km via S61/DK16
+  - name: Białystok
+    population: 292000
+    jobs: 130000
+    train_time_min: 80   # PKP IC/TLK: Ełk → Białystok Główny
+    car_time_min: 105    # ~107 km via DK65

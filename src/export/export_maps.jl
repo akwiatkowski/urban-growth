@@ -91,7 +91,7 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
     draw_geo_features!(ax, model.map_features; layer=:midground)
 
     # Offset bus routes
-    offset_coords = compute_offset_routes(transit.routes, osm_g)
+    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
 
     for (i, route) in enumerate(transit.routes)
         route.active || continue
@@ -100,7 +100,8 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
         if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
             rlons = [c[1] for c in offset_coords[i]]
             rlats = [c[2] for c in offset_coords[i]]
-            lines!(ax, rlons, rlats; color = color, linewidth = 4, alpha = 0.85)
+            lw = 4 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
+            lines!(ax, rlons, rlats; color = color, linewidth = lw, alpha = 0.85)
         end
     end
 
@@ -503,14 +504,15 @@ function export_stop_catchment_map(model, output_dir)
     # Bus route lines (thinner than transport map, for context)
     transit = model.transit
     osm_g = model.osm_graph_drive
-    offset_coords = compute_offset_routes(transit.routes, osm_g)
+    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
     for (i, route) in enumerate(transit.routes)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
         if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
             rlons = [c[1] for c in offset_coords[i]]
             rlats = [c[2] for c in offset_coords[i]]
-            lines!(ax, rlons, rlats; color = color, linewidth = 2, alpha = 0.6)
+            lw = 2 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
+            lines!(ax, rlons, rlats; color = color, linewidth = lw, alpha = 0.6)
         end
     end
 
@@ -616,7 +618,7 @@ function export_walking_shed_map(model, output_dir)
     # Compute overlap: how many stop walking sheds cover each cell
     overlap = zeros(Int, grid.rows, grid.cols)
     for (key, cells) in sheds
-        for (r, c) in cells
+        for ((r, c), _d) in cells
             overlap[r, c] += 1
         end
     end
@@ -650,7 +652,7 @@ function export_walking_shed_map(model, output_dir)
 
         # Convert cells to lon/lat coordinates for hull
         pts = Tuple{Float64,Float64}[]
-        for (r, c) in cells
+        for ((r, c), _d) in cells
             p = grid.parcels[r, c]
             push!(pts, (p.center_lon, p.center_lat))
         end
@@ -671,14 +673,15 @@ function export_walking_shed_map(model, output_dir)
 
     # Bus route lines
     osm_g = model.osm_graph_drive
-    offset_coords = compute_offset_routes(transit.routes, osm_g)
+    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
     for (i, route) in enumerate(transit.routes)
         route.active || continue
         color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
         if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
             rlons = [c[1] for c in offset_coords[i]]
             rlats = [c[2] for c in offset_coords[i]]
-            lines!(ax, rlons, rlats; color=color, linewidth=2.5, alpha=0.7)
+            lw = 2.5 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
+            lines!(ax, rlons, rlats; color=color, linewidth=lw, alpha=0.7)
         end
     end
 

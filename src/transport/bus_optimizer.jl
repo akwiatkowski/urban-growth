@@ -1,71 +1,142 @@
 """
-JuMP MILP optimizer for bus route selection and frequency setting.
+Two-phase bus route optimizer with per-stop modification memory.
 
-Formulation:
-  max  Σ_r coverage[r] * x[r]  -  cost_weight * Σ_r cost[r] * f[r] * x[r]
-  s.t. Σ_r cost[r] * f[r]  ≤  budget
-       f[r] ≥ f_min * x[r]       ∀r
-       f[r] ≤ f_max * x[r]       ∀r
-       x[r] ∈ {0,1}, f[r] ≥ 0
+Phase 1 (bootstrap, cycle 1): Generate all candidate routes, select best
+non-overlapping set via MILP. This fills the network with diverse routes.
 
-Where:
-- x[r]: binary, whether route r is active
-- f[r]: frequency (trips/day) for route r
-- coverage[r]: population within 500m of route stops (real coverage)
-- cost[r]: cost per trip from real road distance
+Phase 2 (incremental, cycle 2+): Small, frequent improvements:
+- Evaluate previous stop modification — revert if per-stop ridership dropped
+- Modify ONE route with ONE small change (add/move/remove 1-2 stops)
+- Try adding ONE new route if budget allows and catchment overlap <50%
+- Optimize frequencies via MILP (route structure is fixed)
+
+Per-stop memory: before moving/adding/removing a stop, store the stop's
+position and ridership. After 2 cycles, compare and revert if worse.
 """
 
 using JuMP, HiGHS
 
 """
+    compute_dynamic_budget!(model)
+
+Recompute bus_budget from the dynamic formula if enabled:
+  budget = base + per_capita × grid_pop + per_passenger × daily_ridership
+
+Uses grid population (real-world count from OSM buildings, not agent count)
+for a more realistic and forward-looking planning figure.
+"""
+function compute_dynamic_budget!(model)
+    cfg = model.config
+    cfg.bus_budget_dynamic || return
+
+    # Grid population: sum of all parcel populations (from OSM building data)
+    grid = model.zone_grid
+    pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)
+
+    # Daily ridership: sum of boardings across all active routes
+    daily_ridership = sum(
+        s.daily_boardings for r in model.transit.routes if r.active
+        for s in r.stops; init=0.0)
+
+    old_budget = cfg.bus_budget
+    cfg.bus_budget = cfg.bus_budget_base +
+                     cfg.bus_budget_per_capita * pop +
+                     cfg.bus_budget_per_passenger * daily_ridership
+
+    @info "Dynamic budget computed" population=pop daily_ridership=round(daily_ridership, digits=0) budget=round(cfg.bus_budget, digits=0) delta=round(cfg.bus_budget - old_budget, digits=0)
+end
+
+"""
     optimize_routes!(model)
 
-Run the MILP optimizer to select active bus routes and set frequencies.
-Updates the TransitSystem in the model.
+Two-phase route optimizer.
+
+Cycle 1 (bootstrap): MILP selects best non-overlapping route set from
+all generated candidates (loop, feeder, radial). Overlap constraint:
+routes with >50% Jaccard similarity can't both be active.
+
+Cycle 2+ (incremental): One small modification per cycle to one route,
+evaluated after 2 cycles. MILP only optimizes frequencies.
 """
 function optimize_routes!(model)
     cfg = model.config
     transit = model.transit
 
-    # Generate all three route types: loop, feeder, and radial
+    # Recompute budget from dynamic formula before optimization
+    compute_dynamic_budget!(model)
+
+    # Capture observed ridership for all routes
+    for route in transit.routes
+        route.active || continue
+        route.observed_ridership = sum(
+            s.daily_boardings + s.daily_alightings for s in route.stops; init=0.0)
+    end
+    transit.optimization_count += 1
+
+    if transit.optimization_count == 1
+        # ── Phase 1: Bootstrap — fill network with diverse routes ──────
+        _bootstrap_routes!(model)
+    else
+        # ── Phase 2: Incremental evolution ─────────────────────────────
+        _evaluate_previous_modification!(transit)
+        _modify_one_route!(model)
+        _try_add_new_route!(model)
+        _remove_dead_routes!(transit)
+        _optimize_frequencies!(model)
+    end
+
+    update_transit_scores!(model)
+
+    n_active = count(r -> r.active, transit.routes)
+    total_obs = sum(r.observed_ridership for r in transit.routes if r.active; init=0.0)
+    @info "Route optimization complete" cycle=transit.optimization_count active=n_active total_observed_ridership=round(total_obs, digits=0)
+end
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Phase 1: Bootstrap — MILP route selection with overlap constraints
+# ══════════════════════════════════════════════════════════════════════════════
+
+"""
+    _bootstrap_routes!(model)
+
+First optimization cycle: generate all candidate routes, select best
+non-overlapping set via MILP with binary selection variables.
+
+Overlap constraint: for each pair of candidates with Jaccard >0.5,
+at most one can be selected. This prevents duplicate/parallel routes.
+"""
+function _bootstrap_routes!(model)
+    cfg = model.config
+    transit = model.transit
+
+    # Generate all candidate types
     loop_candidates = generate_candidate_routes(model)
     feeder_candidates = generate_feeder_routes(model)
     radial_candidates = generate_radial_routes(model)
-
-    # Concatenate all candidates for the MILP optimizer to select from
     candidates = vcat(loop_candidates, feeder_candidates, radial_candidates)
     isempty(candidates) && return
 
-    # Merge nearby stops across routes: when two stops from different routes are
-    # within STOP_MERGE_DIST_M, snap the later one to the earlier one's node.
-    # Near train stations, use STOP_MERGE_NEAR_STATION_M (larger radius) and
-    # prefer the train station stop as canonical anchor.
-    # This prevents duplicate stops at nearby OSM nodes and improves transfer detection.
+    # Merge nearby stops across all candidates
     _merge_nearby_stops!(candidates, model.map_features)
 
     n = length(candidates)
+    coverage = Float64[r.ridership for r in candidates]
+    costs = Float64[r.cost_per_trip for r in candidates]
 
-    # Coverage: population within walking distance of stops
-    coverage = [r.ridership for r in candidates]
-    # Cost per trip from real road distance
-    costs = [r.cost_per_trip for r in candidates]
-
-    # Feeder route bonus: routes connecting to train stations get coverage boost
-    # proportional to external city job accessibility via rail
-    feeder_bonus_factor = 1.0
+    # Feeder route bonus for train station connectivity
     if !isempty(cfg.external_cities)
         train_jobs = sum(c.jobs for c in cfg.external_cities if c.train_time_min !== nothing; init=0)
-        feeder_bonus_factor = 1.0 + train_jobs / 100_000
-    end
-
-    for r in 1:n
-        if candidates[r].route_type == :feeder
-            coverage[r] *= feeder_bonus_factor
+        bonus = 1.0 + train_jobs / 100_000
+        for r in 1:n
+            candidates[r].route_type == :feeder && (coverage[r] *= bonus)
         end
     end
 
-    # Cost weight: balance coverage vs cost (higher = more cost-conscious)
-    cost_weight = 0.01
+    # Pre-compute pairwise overlap for constraints
+    overlapping_pairs = Tuple{Int, Int}[]
+    for i in 1:n, j in (i + 1):n
+        _route_jaccard(candidates[i], candidates[j]) > 0.5 && push!(overlapping_pairs, (i, j))
+    end
 
     m = Model(HiGHS.Optimizer)
     set_silent(m)
@@ -74,14 +145,13 @@ function optimize_routes!(model)
     @variable(m, fp[1:n] >= 0)          # peak frequency (trips/hr)
     @variable(m, fo[1:n] >= 0)          # off-peak frequency (trips/hr)
 
-    # Daily trips for each route: fp[r]*peak_hours + fo[r]*offpeak_hours
-    # Objective: maximize coverage minus cost
+    cost_weight = 0.01
     @objective(m, Max,
         sum(coverage[r] * x[r] for r in 1:n) -
         cost_weight * sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n)
     )
 
-    # Budget constraint: total daily operating cost
+    # Budget constraint
     @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= cfg.bus_budget)
 
     # Frequency bounds linked to route selection
@@ -92,14 +162,19 @@ function optimize_routes!(model)
         @constraint(m, fo[r] <= cfg.bus_f_max_offpeak * x[r])
     end
 
+    # Overlap constraints: at most one from each overlapping pair
+    for (i, j) in overlapping_pairs
+        @constraint(m, x[i] + x[j] <= 1)
+    end
+
     optimize!(m)
 
     if termination_status(m) != OPTIMAL && termination_status(m) != LOCALLY_SOLVED
-        @warn "Bus optimization did not find optimal solution" status=termination_status(m)
+        @warn "Bootstrap optimization failed" status=termination_status(m)
         return
     end
 
-    # Update transit system
+    # Collect active routes
     active_routes = BusRoute[]
     total_cost = 0.0
     total_ridership = 0.0
@@ -111,11 +186,10 @@ function optimize_routes!(model)
             fo_val = value(fo[r])
             candidates[r].peak_frequency = fp_val
             candidates[r].offpeak_frequency = fo_val
-            # Total daily trips = peak trips + offpeak trips
             candidates[r].frequency = fp_val * cfg.peak_hours + fo_val * cfg.offpeak_hours
             push!(active_routes, candidates[r])
             total_cost += costs[r] * candidates[r].frequency
-            total_ridership += coverage[r] * min(1.0, fp_val / 3.0)  # scale by peak service quality
+            total_ridership += coverage[r]
         end
     end
 
@@ -123,39 +197,737 @@ function optimize_routes!(model)
     transit.total_cost = total_cost
     transit.total_ridership = total_ridership
 
-    # Update transit scores on the grid
-    update_transit_scores!(model)
-
-    @info "Bus optimization complete" active_routes=length(active_routes) total_cost total_ridership
+    n_overlap = length(overlapping_pairs)
+    @info "Bootstrap complete" routes=length(active_routes) candidates=n overlap_constraints=n_overlap total_cost=round(total_cost, digits=0)
 end
 
-# ── Stop merging constants ────────────────────────────────────────────────────
-# Default merge radius: stops within this distance are snapped to the same node
+# ══════════════════════════════════════════════════════════════════════════════
+# Phase 2: Incremental evolution — per-stop memory and evaluation
+# ══════════════════════════════════════════════════════════════════════════════
+
+"""
+    _evaluate_previous_modification!(transit)
+
+Evaluate the modification made 2 cycles ago by comparing TOTAL SYSTEM
+observed ridership (not just the modified route). Transit is a network —
+adding a stop on one route can feed passengers to other routes via transfers,
+or compete for the same riders. The system-wide metric captures both effects.
+
+Waits 2 cycles (4 steps) after modification to let agent mode choices stabilize.
+Reverts the modified route's stops if total system ridership dropped.
+"""
+function _evaluate_previous_modification!(transit::TransitSystem)
+    idx = transit.last_modified_route_idx
+    (idx <= 0 || idx > length(transit.routes)) && return
+
+    # Wait 2 cycles after modification before evaluating
+    cycles_since = transit.optimization_count - transit.last_modified_cycle
+    cycles_since < 2 && return
+
+    # Clear pending state
+    transit.last_modified_route_idx = 0
+    transit.last_modified_cycle = 0
+
+    route = transit.routes[idx]
+    isempty(route.prev_stops) && return
+
+    # Compare TOTAL system ridership, not just this route
+    current_system = sum(r.observed_ridership for r in transit.routes if r.active; init=0.0)
+    prev_system = transit.prev_system_ridership
+
+    # Allow 5% tolerance for stochastic noise
+    if current_system < prev_system * 0.95 && prev_system > 0.0
+        # Revert: system-wide ridership dropped
+        route.stops = route.prev_stops
+        route.path_nodes = route.prev_path_nodes
+        @info "Reverted modification (system ridership dropped)" route=route.name system_now=round(current_system, digits=0) system_before=round(prev_system, digits=0)
+    else
+        @info "Kept modification (system ridership stable/improved)" route=route.name system_now=round(current_system, digits=0) system_before=round(prev_system, digits=0)
+    end
+
+    # Clear memory
+    route.prev_stops = BusStop[]
+    route.prev_path_nodes = Int[]
+    route.prev_observed_ridership = 0.0
+    transit.prev_system_ridership = 0.0
+end
+
+# ── Route modification: ONE small change to ONE route per cycle ──────────────
+
+"""
+    _modify_one_route!(model)
+
+Scan ALL active routes for the best improvement opportunity, then apply
+ONE small mutation. Evaluates potential mutations across all routes and
+picks the one with the highest expected impact:
+
+- Routes with gaps >800m → insert stops (high impact: new catchment areas)
+- Routes with dead stops → remove (medium impact: simplify route)
+- Routes with weak stops → move to better positions (medium impact)
+- Routes with uncovered areas beyond terminal → extend (high impact)
+
+Stores system-wide ridership before modification for later evaluation.
+"""
+function _modify_one_route!(model)
+    cfg = model.config
+    grid = model.zone_grid
+    osm_graph = model.osm_graph_drive
+    transit = model.transit
+
+    # Skip if a previous modification is still pending evaluation
+    transit.last_modified_route_idx > 0 && return
+
+    # Score each route for each mutation type, pick the best opportunity
+    # Scoring: how many people could be reached / how much improvement expected
+    best_score = 0.0
+    best_route_idx = 0
+    best_mutation = :none  # :insert, :remove, :move, :extend
+
+    for (ri, route) in enumerate(transit.routes)
+        route.active || continue
+        isempty(route.stops) && continue
+        !isempty(route.prev_stops) && continue
+
+        # Score insertions: sum population in gaps >800m that aren't covered
+        for i in 1:(length(route.stops) - 1)
+            d_m = haversine_km(route.stops[i].lat, route.stops[i].lon,
+                               route.stops[i + 1].lat, route.stops[i + 1].lon) * 1000.0
+            if d_m >= 800.0
+                # Estimate population in the gap's midpoint area
+                mid_lat = (route.stops[i].lat + route.stops[i + 1].lat) / 2
+                mid_lon = (route.stops[i].lon + route.stops[i + 1].lon) / 2
+                gc = latlon_to_grid(grid, mid_lat, mid_lon)
+                if gc !== nothing
+                    pop = _node_coverage_pop(0, mid_lat, mid_lon, grid)
+                    # Score: population × gap_factor (larger gaps = more potential)
+                    score = Float64(pop) * (d_m / 800.0)
+                    if score > best_score
+                        best_score = score
+                        best_route_idx = ri
+                        best_mutation = :insert
+                    end
+                end
+            end
+        end
+
+        # Score dead stop removal: value = simplification, freeing passengers
+        if length(route.stops) > 3
+            for i in 2:(length(route.stops) - 1)
+                s = route.stops[i]
+                if s.daily_boardings + s.daily_alightings < 0.5
+                    # Small positive score for removing clutter
+                    score = 10.0
+                    if score > best_score
+                        best_score = score
+                        best_route_idx = ri
+                        best_mutation = :remove
+                    end
+                    break  # only score first dead stop
+                end
+            end
+        end
+
+        # Score stop moves: potential population gain from moving weak stops
+        for i in 2:(length(route.stops) - 1)
+            s = route.stops[i]
+            s.daily_boardings + s.daily_alightings >= 1.0 && continue
+            current_pop = _stop_coverage_pop(s, grid)
+            # Estimate: how much better could this spot be?
+            for nid in route.path_nodes
+                !haskey(osm_graph.nodes, nid) && continue
+                nd = osm_graph.nodes[nid]
+                d_m = haversine_km(s.lat, s.lon, nd.location.lat, nd.location.lon) * 1000.0
+                (d_m < 50.0 || d_m > 300.0) && continue
+                pop = _node_coverage_pop(nid, nd.location.lat, nd.location.lon, grid)
+                gain = Float64(pop - current_pop)
+                if gain > best_score
+                    best_score = gain
+                    best_route_idx = ri
+                    best_mutation = :move
+                end
+                break  # just check a few to save time
+            end
+        end
+    end
+
+    best_route_idx <= 0 && return
+
+    route = transit.routes[best_route_idx]
+
+    # ── Save current state + system ridership for later evaluation ────
+    route.prev_stops = [BusStop(s.node_id, s.lat, s.lon, s.name,
+                                s.daily_boardings, s.daily_alightings) for s in route.stops]
+    route.prev_path_nodes = copy(route.path_nodes)
+    route.prev_observed_ridership = route.observed_ridership
+    transit.last_modified_route_idx = best_route_idx
+    transit.last_modified_cycle = transit.optimization_count
+    transit.prev_system_ridership = sum(r.observed_ridership for r in transit.routes if r.active; init=0.0)
+
+    # Apply the chosen mutation
+    mutated = false
+    if best_mutation == :insert
+        mutated = _try_insert_stops_in_gaps!(route, model)
+    elseif best_mutation == :remove
+        mutated = _try_remove_dead_stop!(route)
+    elseif best_mutation == :move
+        mutated = _try_move_weak_stops!(route, model)
+    end
+
+    # Fallback: try extension if primary mutation didn't work
+    mutated || (mutated = _try_extend_route!(route, model))
+
+    if !mutated
+        route.prev_stops = BusStop[]
+        route.prev_path_nodes = Int[]
+        route.prev_observed_ridership = 0.0
+        transit.last_modified_route_idx = 0
+        transit.last_modified_cycle = 0
+        transit.prev_system_ridership = 0.0
+    else
+        # Record modifications for animation overlay
+        _record_stop_modifications!(transit, route, model.step_count)
+    end
+end
+
+"""
+    _record_stop_modifications!(transit, route, step)
+
+Compare current route stops to prev_stops and record what changed
+(added/moved/removed) for animation frame visualization.
+
+Modifications fade after 6 steps (~3 years at 2 steps/year).
+"""
+function _record_stop_modifications!(transit::TransitSystem, route::BusRoute, step::Int)
+    prev = route.prev_stops
+    curr = route.stops
+    rname = route.name
+
+    # Expire old modifications (fade after 6 steps)
+    filter!(m -> step - m.step < 6, transit.recent_modifications)
+
+    prev_ids = Set(s.node_id for s in prev)
+    curr_ids = Set(s.node_id for s in curr)
+
+    # Removed stops: in prev but not in curr
+    for s in prev
+        if !(s.node_id in curr_ids)
+            push!(transit.recent_modifications,
+                StopModification(s.lat, s.lon, :removed, step, rname))
+        end
+    end
+
+    # Added stops: in curr but not in prev
+    for s in curr
+        if !(s.node_id in prev_ids)
+            push!(transit.recent_modifications,
+                StopModification(s.lat, s.lon, :added, step, rname))
+        end
+    end
+
+    # Moved stops: same count but different positions — find closest pairs
+    # that changed position (node_id changed but geographic proximity matches)
+    for ps in prev
+        ps.node_id in curr_ids && continue  # still exists unchanged
+        # Find the nearest new stop that wasn't in prev (= was added)
+        best_d = Inf
+        best_cs = nothing
+        for cs in curr
+            cs.node_id in prev_ids && continue
+            d = haversine_km(ps.lat, ps.lon, cs.lat, cs.lon) * 1000.0
+            if d < best_d && d < 500.0  # within 500m = likely a move, not add+remove
+                best_d = d
+                best_cs = cs
+            end
+        end
+        if best_cs !== nothing
+            # Reclassify: remove the :added and :removed, add :moved_from + :moved_to
+            filter!(m -> !(m.step == step && m.lat == ps.lat && m.lon == ps.lon && m.mod_type == :removed), transit.recent_modifications)
+            filter!(m -> !(m.step == step && m.lat == best_cs.lat && m.lon == best_cs.lon && m.mod_type == :added), transit.recent_modifications)
+            push!(transit.recent_modifications,
+                StopModification(ps.lat, ps.lon, :moved_from, step, rname))
+            push!(transit.recent_modifications,
+                StopModification(best_cs.lat, best_cs.lon, :moved_to, step, rname))
+        end
+    end
+end
+
+"""Remove ONE zero-ridership interior stop. Keep ≥3 stops, never touch terminals."""
+function _try_remove_dead_stop!(route::BusRoute)
+    length(route.stops) <= 3 && return false
+    for i in 2:(length(route.stops) - 1)
+        s = route.stops[i]
+        if s.daily_boardings + s.daily_alightings < 0.5
+            @info "Modified route: removed dead stop" route=route.name stop=s.name
+            deleteat!(route.stops, i)
+            return true
+        end
+    end
+    return false
+end
+
+"""Move 1-2 low-ridership interior stops to nearby higher-population path nodes."""
+function _try_move_weak_stops!(route::BusRoute, model)
+    osm_graph = model.osm_graph_drive
+    grid = model.zone_grid
+    moves = 0
+    for i in 2:(length(route.stops) - 1)
+        moves >= 2 && break
+        s = route.stops[i]
+        s.daily_boardings + s.daily_alightings >= 1.0 && continue
+
+        best_pop = _stop_coverage_pop(s, grid)
+        best_node = s.node_id
+        best_lat = s.lat
+        best_lon = s.lon
+
+        for nid in route.path_nodes
+            !haskey(osm_graph.nodes, nid) && continue
+            nd = osm_graph.nodes[nid]
+            d_m = haversine_km(s.lat, s.lon, nd.location.lat, nd.location.lon) * 1000.0
+            (d_m < 50.0 || d_m > 300.0) && continue
+            # Spacing check against other stops
+            too_close = any(
+                j != i && haversine_km(nd.location.lat, nd.location.lon,
+                    route.stops[j].lat, route.stops[j].lon) * 1000.0 < 200.0
+                for j in eachindex(route.stops))
+            too_close && continue
+            pop = _node_coverage_pop(nid, nd.location.lat, nd.location.lon, grid)
+            if pop > best_pop * 1.3  # require 30% improvement
+                best_pop = pop
+                best_node = nid
+                best_lat = nd.location.lat
+                best_lon = nd.location.lon
+            end
+        end
+
+        if best_node != s.node_id
+            old_name = s.name
+            route.stops[i] = BusStop(best_node, best_lat, best_lon,
+                name_stop(best_lat, best_lon, model.map_features, old_name))
+            moves += 1
+            @info "Modified route: moved stop" route=route.name old=old_name new=route.stops[i].name
+        end
+    end
+    return moves > 0
+end
+
+"""Insert 1-2 stops in gaps >800m between consecutive stops."""
+function _try_insert_stops_in_gaps!(route::BusRoute, model)
+    length(route.stops) < 2 && return false
+    osm_graph = model.osm_graph_drive
+    grid = model.zone_grid
+    inserts = 0
+    i = 1
+    while i < length(route.stops) && inserts < 2
+        d_m = haversine_km(route.stops[i].lat, route.stops[i].lon,
+                           route.stops[i + 1].lat, route.stops[i + 1].lon) * 1000.0
+        if d_m >= 800.0
+            best_pop = 0
+            best_node = 0
+            best_lat = 0.0
+            best_lon = 0.0
+            nid_a = route.stops[i].node_id
+            nid_b = route.stops[i + 1].node_id
+            in_seg = false
+            for nid in route.path_nodes
+                nid == nid_a && (in_seg = true)
+                nid == nid_b && break
+                !in_seg && continue
+                nid == nid_a && continue
+                !haskey(osm_graph.nodes, nid) && continue
+                nd = osm_graph.nodes[nid]
+                d_prev = haversine_km(nd.location.lat, nd.location.lon,
+                                      route.stops[i].lat, route.stops[i].lon) * 1000.0
+                d_next = haversine_km(nd.location.lat, nd.location.lon,
+                                      route.stops[i + 1].lat, route.stops[i + 1].lon) * 1000.0
+                (d_prev < 300.0 || d_next < 300.0) && continue
+                pop = _node_coverage_pop(nid, nd.location.lat, nd.location.lon, grid)
+                if pop > best_pop && pop >= 20
+                    best_pop = pop
+                    best_node = nid
+                    best_lat = nd.location.lat
+                    best_lon = nd.location.lon
+                end
+            end
+            if best_node > 0
+                new_stop = BusStop(best_node, best_lat, best_lon,
+                    name_stop(best_lat, best_lon, model.map_features, ""))
+                insert!(route.stops, i + 1, new_stop)
+                inserts += 1
+                @info "Modified route: inserted stop" route=route.name stop=new_stop.name
+                i += 1  # skip past new stop
+            end
+        end
+        i += 1
+    end
+    return inserts > 0
+end
+
+"""Extend route by 1-2 stops beyond terminal into uncovered populated areas."""
+function _try_extend_route!(route::BusRoute, model)
+    length(route.stops) < 2 && return false
+    cfg = model.config
+    osm_graph = model.osm_graph_drive
+    grid = model.zone_grid
+
+    terminal = route.stops[end]
+    gc_term = latlon_to_grid(grid, terminal.lat, terminal.lon)
+    gc_term === nothing && return false
+
+    best_target_pop = 0
+    best_target_node = 0
+    sheds_all = model.walking_sheds
+    radius_cells = round(Int, 1000.0 / grid.cell_size_m)
+    r0, c0 = gc_term
+
+    for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+        nr, nc = r0 + dr, c0 + dc
+        (1 <= nr <= grid.rows && 1 <= nc <= grid.cols) || continue
+        p = grid.parcels[nr, nc]
+        p.population < 20 && continue
+        d_m = haversine_km(terminal.lat, terminal.lon, p.center_lat, p.center_lon) * 1000.0
+        (d_m < 500.0 || d_m > 1000.0) && continue
+        # Check if already covered by any walking shed
+        covered = any(haskey(cells, (nr, nc)) for (_, cells) in sheds_all)
+        covered && continue
+        if p.population > best_target_pop && p.nearest_node > 0
+            best_target_pop = p.population
+            best_target_node = p.nearest_node
+        end
+    end
+
+    (best_target_node <= 0 || best_target_node == terminal.node_id) && return false
+
+    bus_w = model.bus_weights
+    ext_path = shortest_path_nodes(osm_graph, terminal.node_id, best_target_node; weights=bus_w)
+    (isempty(ext_path) || length(ext_path) < 2) && return false
+
+    # Append extension to path_nodes
+    if !isempty(route.path_nodes) && route.path_nodes[end] == ext_path[1]
+        append!(route.path_nodes, ext_path[2:end])
+    else
+        append!(route.path_nodes, ext_path)
+    end
+    route.path_nodes = validate_path_continuity(route.path_nodes, osm_graph)
+
+    # Place 1-2 stops on extension
+    extended = false
+    ext_stops = place_stops_on_path(ext_path, osm_graph, grid, model, cfg)
+    for es in ext_stops
+        too_close = any(
+            haversine_km(es.lat, es.lon, s.lat, s.lon) * 1000.0 < 300.0
+            for s in route.stops)
+        if !too_close
+            named = BusStop(es.node_id, es.lat, es.lon,
+                name_stop(es.lat, es.lon, model.map_features, es.name))
+            push!(route.stops, named)
+            extended = true
+            @info "Modified route: extended with stop" route=route.name stop=named.name
+        end
+    end
+
+    if extended
+        route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
+    end
+    return extended
+end
+
+# ── New route addition ───────────────────────────────────────────────────────
+
+"""
+    _try_add_new_route!(model)
+
+Try to add ONE new route. Generates candidates, filters to those whose
+population catchment overlaps <50% with existing routes, picks the best
+by estimated ridership. Only adds if budget allows minimum frequency.
+
+Catchment overlap: for each candidate stop, compute population within 500m.
+If >50% of that population is also within 500m of an existing route's stop,
+the candidate cannibalizes existing passengers and is rejected.
+"""
+function _try_add_new_route!(model)
+    cfg = model.config
+    transit = model.transit
+    grid = model.zone_grid
+
+    # Generate candidates
+    loop_candidates = generate_candidate_routes(model)
+    feeder_candidates = generate_feeder_routes(model)
+    radial_candidates = generate_radial_routes(model)
+    candidates = vcat(loop_candidates, feeder_candidates, radial_candidates)
+    isempty(candidates) && return
+
+    # Merge nearby stops for consistent comparison
+    all_for_merge = vcat(transit.routes, candidates)
+    _merge_nearby_stops!(all_for_merge, model.map_features)
+
+    # Build set of grid cells covered by existing routes' stops (within 500m)
+    existing_covered = Set{Tuple{Int, Int}}()
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            gc = latlon_to_grid(grid, s.lat, s.lon)
+            gc === nothing && continue
+            r0, c0 = gc
+            radius_cells = round(Int, 500.0 / grid.cell_size_m)
+            for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+                nr, nc = r0 + dr, c0 + dc
+                if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+                    d_m = haversine_km(s.lat, s.lon,
+                        grid.parcels[nr, nc].center_lat, grid.parcels[nr, nc].center_lon) * 1000.0
+                    d_m <= 500.0 && push!(existing_covered, (nr, nc))
+                end
+            end
+        end
+    end
+
+    # Filter candidates by population catchment overlap
+    viable = BusRoute[]
+    for c in candidates
+        total_pop = 0
+        overlapping_pop = 0
+        for s in c.stops
+            gc = latlon_to_grid(grid, s.lat, s.lon)
+            gc === nothing && continue
+            r0, c0 = gc
+            radius_cells = round(Int, 500.0 / grid.cell_size_m)
+            for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+                nr, nc = r0 + dr, c0 + dc
+                if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+                    p = grid.parcels[nr, nc]
+                    d_m = haversine_km(s.lat, s.lon, p.center_lat, p.center_lon) * 1000.0
+                    if d_m <= 500.0 && p.population > 0
+                        total_pop += p.population
+                        if (nr, nc) in existing_covered
+                            overlapping_pop += p.population
+                        end
+                    end
+                end
+            end
+        end
+        # Accept if <50% of catchment population is already served
+        overlap_frac = total_pop > 0 ? overlapping_pop / total_pop : 1.0
+        if overlap_frac < 0.5
+            push!(viable, c)
+        end
+    end
+
+    isempty(viable) && return
+
+    # Pick highest ridership estimate
+    sort!(viable, by=r -> -r.ridership)
+    best = viable[1]
+
+    # Budget check: can we afford minimum frequency?
+    current_cost = sum(
+        r.cost_per_trip * (r.peak_frequency * cfg.peak_hours + r.offpeak_frequency * cfg.offpeak_hours)
+        for r in transit.routes if r.active; init=0.0)
+    min_new_cost = best.cost_per_trip * (cfg.bus_f_min_peak * cfg.peak_hours + cfg.bus_f_min_offpeak * cfg.offpeak_hours)
+
+    if current_cost + min_new_cost > cfg.bus_budget
+        return
+    end
+
+    best.active = true
+    best.peak_frequency = cfg.bus_f_min_peak
+    best.offpeak_frequency = cfg.bus_f_min_offpeak
+    best.frequency = cfg.bus_f_min_peak * cfg.peak_hours + cfg.bus_f_min_offpeak * cfg.offpeak_hours
+    push!(transit.routes, best)
+
+    @info "Added new route" name=best.name type=best.route_type stops=length(best.stops) ridership_est=round(best.ridership, digits=0)
+end
+
+# ── Dead route removal ───────────────────────────────────────────────────────
+
+"""
+    _remove_dead_routes!(transit)
+
+Deactivate routes with zero observed ridership. Waits until cycle 4+
+to give new routes time to attract passengers.
+"""
+function _remove_dead_routes!(transit::TransitSystem)
+    transit.optimization_count < 4 && return
+
+    for route in transit.routes
+        route.active || continue
+        !isempty(route.prev_stops) && continue  # pending evaluation
+        if route.observed_ridership < 0.5
+            route.active = false
+            @info "Deactivated dead route" name=route.name
+        end
+    end
+
+    # Clean up inactive routes
+    filter!(r -> r.active, transit.routes)
+end
+
+# ── Frequency optimization (MILP, route selection fixed) ─────────────────────
+
+"""
+    _optimize_frequencies!(model)
+
+Linear program: all active routes stay active, only peak/offpeak frequencies
+are optimized to maximize demand-weighted coverage within budget.
+"""
+function _optimize_frequencies!(model)
+    cfg = model.config
+    transit = model.transit
+    routes = filter(r -> r.active, transit.routes)
+    isempty(routes) && return
+
+    n = length(routes)
+    coverage = Float64[r.ridership for r in routes]
+    costs = Float64[r.cost_per_trip for r in routes]
+
+    # Feeder bonus
+    if !isempty(cfg.external_cities)
+        train_jobs = sum(c.jobs for c in cfg.external_cities if c.train_time_min !== nothing; init=0)
+        bonus = 1.0 + train_jobs / 100_000
+        for r in 1:n
+            routes[r].route_type == :feeder && (coverage[r] *= bonus)
+        end
+    end
+
+    # Blend coverage with observed ridership (trust observed data more over time)
+    if transit.optimization_count > 1
+        alpha = max(cfg.ridership_blend_alpha_min,
+                    1.0 - cfg.ridership_blend_decay * (transit.optimization_count - 1))
+        for r in 1:n
+            obs = routes[r].observed_ridership
+            obs > 0.0 && (coverage[r] = alpha * coverage[r] + (1 - alpha) * obs)
+        end
+    end
+
+    # Demand weights: higher-ridership routes get more peak frequency
+    demand_weights = ones(n)
+    max_obs = maximum(r.observed_ridership for r in routes; init=1.0)
+    if max_obs > 0.0
+        for r in 1:n
+            obs = routes[r].observed_ridership
+            obs > 0.0 && (demand_weights[r] = 0.5 + obs / max_obs)
+        end
+    end
+
+    m = Model(HiGHS.Optimizer)
+    set_silent(m)
+
+    @variable(m, fp[1:n] >= 0)
+    @variable(m, fo[1:n] >= 0)
+
+    @objective(m, Max,
+        sum(coverage[r] * (fp[r] + fo[r]) for r in 1:n) +
+        cfg.demand_freq_weight * sum(demand_weights[r] * fp[r] for r in 1:n)
+    )
+
+    @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= cfg.bus_budget)
+
+    for r in 1:n
+        @constraint(m, fp[r] >= cfg.bus_f_min_peak)
+        @constraint(m, fp[r] <= cfg.bus_f_max_peak)
+        @constraint(m, fo[r] >= cfg.bus_f_min_offpeak)
+        @constraint(m, fo[r] <= cfg.bus_f_max_offpeak)
+    end
+
+    optimize!(m)
+
+    if termination_status(m) != OPTIMAL && termination_status(m) != LOCALLY_SOLVED
+        @warn "Frequency optimization failed" status=termination_status(m)
+        return
+    end
+
+    total_cost = 0.0
+    total_ridership = 0.0
+    for r in 1:n
+        fp_val = value(fp[r])
+        fo_val = value(fo[r])
+        routes[r].peak_frequency = fp_val
+        routes[r].offpeak_frequency = fo_val
+        routes[r].frequency = fp_val * cfg.peak_hours + fo_val * cfg.offpeak_hours
+        total_cost += costs[r] * routes[r].frequency
+        total_ridership += coverage[r] * min(1.0, fp_val / 3.0)
+    end
+
+    transit.total_cost = total_cost
+    transit.total_ridership = total_ridership
+end
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Helper functions
+# ══════════════════════════════════════════════════════════════════════════════
+
+"""Population within 500m of a stop (for mutation scoring)."""
+function _stop_coverage_pop(stop::BusStop, grid::ZoneGrid)
+    return _node_coverage_pop(stop.node_id, stop.lat, stop.lon, grid)
+end
+
+"""Population within 500m of a lat/lon position."""
+function _node_coverage_pop(node_id::Int, lat::Float64, lon::Float64, grid::ZoneGrid)
+    gc = latlon_to_grid(grid, lat, lon)
+    gc === nothing && return 0
+    r0, c0 = gc
+    radius_cells = round(Int, 500.0 / grid.cell_size_m)
+    pop = 0
+    for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+        nr, nc = r0 + dr, c0 + dc
+        if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+            p = grid.parcels[nr, nc]
+            d_m = haversine_km(lat, lon, p.center_lat, p.center_lon) * 1000.0
+            d_m <= 500.0 && (pop += p.population)
+        end
+    end
+    return pop
+end
+
+# ── Route similarity ─────────────────────────────────────────────────────────
+
+"""
+    _route_jaccard(a::BusRoute, b::BusRoute) -> Float64
+
+Jaccard similarity of two routes based on stop node_ids.
+Also counts stops within 200m as matching (handles stop merging).
+"""
+function _route_jaccard(a::BusRoute, b::BusRoute)
+    (isempty(a.stops) || isempty(b.stops)) && return 0.0
+
+    a_nodes = Set(s.node_id for s in a.stops)
+    b_nodes = Set(s.node_id for s in b.stops)
+
+    intersection = length(a_nodes ∩ b_nodes)
+
+    # Fuzzy matches: stops within 200m that aren't exact matches
+    for sa in a.stops
+        sa.node_id in b_nodes && continue
+        for sb in b.stops
+            sb.node_id in a_nodes && continue
+            if haversine_km(sa.lat, sa.lon, sb.lat, sb.lon) * 1000.0 < 200.0
+                intersection += 1
+                break
+            end
+        end
+    end
+
+    union_size = length(a.stops) + length(b.stops) - intersection
+    return union_size > 0 ? intersection / union_size : 0.0
+end
+
+# ── Stop merging ─────────────────────────────────────────────────────────────
+
 const STOP_MERGE_DIST_M = 200.0
-# Near train stations: larger merge radius (passengers walk further to rail)
 const STOP_MERGE_NEAR_STATION_M = 300.0
 
 """
     _merge_nearby_stops!(candidates, map_features)
 
-Merge bus stops that are physically close across all candidate routes.
-Within `STOP_MERGE_DIST_M` (200m) of each other, later stops snap to the
-first-seen canonical stop. Near train stations the radius expands to
-`STOP_MERGE_NEAR_STATION_M` (300m) and the station becomes the canonical anchor.
-
-This prevents different routes from creating nearly-duplicate stops at adjacent
-OSM nodes (e.g. on parallel road segments or opposite sides of an intersection).
-Shared node_ids also improve transfer detection in the transit graph.
+Merge bus stops within 200m across routes (300m near train stations).
+First-seen stop becomes canonical; later stops snap to it.
 """
 function _merge_nearby_stops!(candidates::Vector{BusRoute}, map_features::MapFeatures)
-    # Pre-compute train station positions for proximity checks
     station_coords = Tuple{Float64, Float64}[]
     for pf in map_features.points
         pf.feature_type == :train_station || continue
         push!(station_coords, (pf.lat, pf.lon))
     end
 
-    # Helper: is a position near any train station?
     function near_station(lat, lon)
         for (slat, slon) in station_coords
             haversine_km(lat, lon, slat, slon) * 1000.0 < STOP_MERGE_NEAR_STATION_M && return true
@@ -163,24 +935,14 @@ function _merge_nearby_stops!(candidates::Vector{BusRoute}, map_features::MapFea
         return false
     end
 
-    # First-seen stop at each location becomes the canonical version.
-    # Train station stops (from feeder routes) are promoted to canonical first.
     canonical = BusStop[]
     n_merged = 0
 
-    # Pass 1: seed canonical list with stops near train stations (they become anchors)
+    # Seed canonical with train station stops first
     for route in candidates
         for stop in route.stops
             if near_station(stop.lat, stop.lon)
-                # Check if already close to an existing canonical
-                already = false
-                for cs in canonical
-                    d_m = haversine_km(stop.lat, stop.lon, cs.lat, cs.lon) * 1000.0
-                    if d_m < STOP_MERGE_NEAR_STATION_M
-                        already = true
-                        break
-                    end
-                end
+                already = any(haversine_km(stop.lat, stop.lon, cs.lat, cs.lon) * 1000.0 < STOP_MERGE_NEAR_STATION_M for cs in canonical)
                 if !already
                     push!(canonical, BusStop(stop.node_id, stop.lat, stop.lon, stop.name))
                 end
@@ -188,22 +950,16 @@ function _merge_nearby_stops!(candidates::Vector{BusRoute}, map_features::MapFea
         end
     end
 
-    # Pass 2: merge all stops into canonical list
+    # Merge all stops
     for route in candidates
         for (si, stop) in enumerate(route.stops)
-            # Determine merge radius for this stop
             merge_r = near_station(stop.lat, stop.lon) ? STOP_MERGE_NEAR_STATION_M : STOP_MERGE_DIST_M
-
-            # Check if this stop is near an existing canonical stop
             merged = false
             for cs in canonical
-                d_m = haversine_km(stop.lat, stop.lon, cs.lat, cs.lon) * 1000.0
-                if d_m < merge_r
-                    # Snap to the canonical stop
+                if haversine_km(stop.lat, stop.lon, cs.lat, cs.lon) * 1000.0 < merge_r
                     stop.node_id = cs.node_id
                     stop.lat = cs.lat
                     stop.lon = cs.lon
-                    # Keep the more descriptive name (prefer named over generic "R-S4")
                     if startswith(stop.name, "R-S") || startswith(stop.name, "F-S")
                         stop.name = cs.name
                     end
@@ -213,21 +969,16 @@ function _merge_nearby_stops!(candidates::Vector{BusRoute}, map_features::MapFea
                     break
                 end
             end
-            if !merged
-                push!(canonical, stop)
-            end
+            !merged && push!(canonical, stop)
         end
     end
 
     # Remove duplicate consecutive stops within each route
-    # (can happen if adjacent stops both got merged to the same canonical)
     for route in candidates
         isempty(route.stops) && continue
         unique_stops = BusStop[route.stops[1]]
         for i in 2:length(route.stops)
-            if route.stops[i].node_id != unique_stops[end].node_id
-                push!(unique_stops, route.stops[i])
-            end
+            route.stops[i].node_id != unique_stops[end].node_id && push!(unique_stops, route.stops[i])
         end
         route.stops = unique_stops
     end
@@ -235,25 +986,19 @@ function _merge_nearby_stops!(candidates::Vector{BusRoute}, map_features::MapFea
     n_merged > 0 && @info "Merged nearby stops" merged=n_merged canonical=length(canonical)
 end
 
+# ── Transit score update ─────────────────────────────────────────────────────
+
 """
     update_transit_scores!(model)
 
-Update transit_score for each grid cell based on walking shed reachability
-from active bus stops, weighted by route frequency.
-
-If walking sheds are available (computed via Dijkstra on walk graph), cells
-within a stop's walking shed get a high score (network-reachable within 500m).
-Falls back to Euclidean distance decay if sheds are not yet computed.
-
-Score = frequency_weight for cells in the walking shed, decaying exponentially
-with walking distance for cells outside the shed but within Euclidean range.
+Update transit_score per grid cell from walking shed reachability
+and route frequency. Distance-decayed: exp(-walk_dist / 0.3).
 """
 function update_transit_scores!(model)
     grid = model.zone_grid
     transit = model.transit
     sheds = model.walking_sheds
 
-    # Reset all scores
     for r in 1:grid.rows, c in 1:grid.cols
         grid.parcels[r, c].transit_score = 0.0
     end
@@ -262,17 +1007,16 @@ function update_transit_scores!(model)
 
     for route in transit.routes
         route.active || continue
-        freq_weight = route.frequency / model.config.bus_f_max  # 0-1
+        freq_weight = route.frequency / model.config.bus_f_max
 
         for stop in route.stops
             if use_sheds && haskey(sheds, stop.node_id)
-                # Network-based: cells in walking shed get full score
-                for (r, c) in sheds[stop.node_id]
+                for ((r, c), walk_dist) in sheds[stop.node_id]
+                    weight = exp(-walk_dist / 0.3)
                     grid.parcels[r, c].transit_score = min(1.0,
-                        grid.parcels[r, c].transit_score + freq_weight)
+                        grid.parcels[r, c].transit_score + freq_weight * weight)
                 end
             else
-                # Fallback: Euclidean distance decay (e.g., at init before sheds computed)
                 gc = latlon_to_grid(grid, stop.lat, stop.lon)
                 gc === nothing && continue
                 sr, sc = gc
@@ -281,8 +1025,7 @@ function update_transit_scores!(model)
                     if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
                         cell_d_km = haversine_km(
                             grid.parcels[nr, nc].center_lat, grid.parcels[nr, nc].center_lon,
-                            stop.lat, stop.lon
-                        )
+                            stop.lat, stop.lon)
                         score_contrib = freq_weight * exp(-cell_d_km / 0.3)
                         grid.parcels[nr, nc].transit_score = min(1.0,
                             grid.parcels[nr, nc].transit_score + score_contrib)

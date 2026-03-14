@@ -41,26 +41,88 @@ function build_segment_sharing(routes::Vector{BusRoute})
 end
 
 """
-    compute_offset_routes(routes, osm_graph; offset_m=15.0)
+    _expand_segment_coords(nid_a, nid_b, osm_graph) -> Vector{Tuple{Float64, Float64}}
+
+Get full road geometry coordinates (lon, lat) between two graph vertices
+by looking up the parent OSM way and extracting intermediate nodes.
+
+Falls back to just the two vertex coordinates if way geometry is unavailable.
+"""
+function _expand_segment_coords(nid_a::Int, nid_b::Int, osm_graph)
+    edge_to_way = osm_graph.edge_to_way
+    ways = osm_graph.ways
+    nodes = osm_graph.nodes
+
+    # Look up parent way for this edge (try both directions)
+    way_id = get(edge_to_way, [nid_a, nid_b], nothing)
+    if way_id === nothing
+        way_id = get(edge_to_way, [nid_b, nid_a], nothing)
+    end
+
+    if way_id !== nothing && haskey(ways, way_id)
+        way = ways[way_id]
+        pos_a = findfirst(==(nid_a), way.nodes)
+        pos_b = findfirst(==(nid_b), way.nodes)
+
+        if pos_a !== nothing && pos_b !== nothing
+            sub_nodes = if pos_a <= pos_b
+                way.nodes[pos_a:pos_b]
+            else
+                reverse(way.nodes[pos_b:pos_a])
+            end
+
+            coords = Tuple{Float64, Float64}[]
+            for snid in sub_nodes
+                if haskey(nodes, snid)
+                    nd = nodes[snid]
+                    push!(coords, (nd.location.lon, nd.location.lat))
+                end
+            end
+            length(coords) >= 2 && return coords
+        end
+    end
+
+    # Fallback: direct vertex coordinates
+    coords = Tuple{Float64, Float64}[]
+    if haskey(nodes, nid_a)
+        nd = nodes[nid_a]
+        push!(coords, (nd.location.lon, nd.location.lat))
+    end
+    if haskey(nodes, nid_b)
+        nd = nodes[nid_b]
+        push!(coords, (nd.location.lon, nd.location.lat))
+    end
+    return coords
+end
+
+"""
+    compute_offset_routes(routes, osm_graph; offset_m=25.0)
         -> Dict{Int, Vector{Tuple{Float64, Float64}}}
 
 For each active route, compute offset (lon, lat) coordinates. On segments shared
 by multiple routes, each route is shifted perpendicular to the road direction so
-they fan out evenly (like parallel rail tracks).
+they fan out as a multicolor "bus corridor" stripe — like real transit maps where
+shared road segments show all route colors side by side.
 
 **Offset algorithm:**
 1. For each consecutive node pair in path_nodes, look up the segment sharing count.
-2. If shared by N routes, offset each route by `(position - center) × offset_m`
+2. If shared by N routes, offset each by `(position - center) × offset_m`
    perpendicular to the segment direction.
 3. Perpendicular vector: rotate the segment direction 90° clockwise.
 4. Convert meters to approximate degrees using cos(lat) correction.
 
+The 25m offset per route makes shared segments clearly visible as parallel
+colored bands even at map-level zoom. With linewidth ~4-5, three shared routes
+create a ~150m-wide color ribbon.
+
 Returns a Dict mapping route index (1-based) to a vector of (lon, lat) tuples.
 """
 function compute_offset_routes(routes::Vector{BusRoute}, osm_graph;
-                                offset_m::Float64=15.0)
+                                offset_m::Float64=25.0)
     sharing = build_segment_sharing(routes)
     result = Dict{Int, Vector{Tuple{Float64, Float64}}}()
+    # Track max sharing count per route (for linewidth scaling)
+    max_sharing = Dict{Int, Int}()
 
     # Meters per degree at mid-latitude (~52°N for Pobiedziska)
     # 1° lat ≈ 111,320 m; 1° lon ≈ 111,320 × cos(52°) ≈ 68,550 m
@@ -70,65 +132,71 @@ function compute_offset_routes(routes::Vector{BusRoute}, osm_graph;
     for (idx, route) in enumerate(routes)
         route.active || continue
         coords = Tuple{Float64, Float64}[]
+        route_max_share = 1
 
         if length(route.path_nodes) < 2
-            # Fallback: just use stop coordinates
             for s in route.stops
                 push!(coords, (s.lon, s.lat))
             end
             result[idx] = coords
+            max_sharing[idx] = 1
             continue
         end
 
-        for i in 1:length(route.path_nodes)
-            nid = route.path_nodes[i]
-            haskey(osm_graph.nodes, nid) || continue
-            nd = osm_graph.nodes[nid]
-            base_lon = nd.location.lon
-            base_lat = nd.location.lat
+        # Process each graph-level segment: expand to full way geometry,
+        # then apply per-segment perpendicular offset for shared roads.
+        for seg_i in 1:(length(route.path_nodes) - 1)
+            nid = route.path_nodes[seg_i]
+            nid_next = route.path_nodes[seg_i + 1]
 
-            # Compute offset if this node is part of a shared segment
-            off_lon = 0.0
-            off_lat = 0.0
-
-            if i < length(route.path_nodes)
-                nid_next = route.path_nodes[i + 1]
-                key = nid < nid_next ? (nid, nid_next) : (nid_next, nid)
-                shared = get(sharing, key, Int[])
-
-                if length(shared) > 1
-                    # Find this route's position among shared routes
-                    pos = findfirst(==(idx), shared)
-                    pos === nothing && (pos = 1)
-                    n_shared = length(shared)
-                    # Center offset: position relative to midpoint
-                    center = (n_shared + 1) / 2.0
-                    shift = (pos - center) * offset_m
-
-                    # Segment direction vector (in meters)
-                    if haskey(osm_graph.nodes, nid_next)
-                        nd_next = osm_graph.nodes[nid_next]
-                        dx = (nd_next.location.lon - base_lon) * m_per_deg_lon
-                        dy = (nd_next.location.lat - base_lat) * m_per_deg_lat
-                        seg_len = sqrt(dx^2 + dy^2)
-                        if seg_len > 0.01  # avoid division by zero
-                            # Perpendicular: rotate 90° CW → (dy, -dx) normalized
-                            perp_x = dy / seg_len
-                            perp_y = -dx / seg_len
-                            off_lon = (shift * perp_x) / m_per_deg_lon
-                            off_lat = (shift * perp_y) / m_per_deg_lat
-                        end
-                    end
-                end
+            # Determine offset shift for this segment from sharing data
+            key = nid < nid_next ? (nid, nid_next) : (nid_next, nid)
+            shared = get(sharing, key, Int[])
+            shift = 0.0
+            n_shared = length(shared)
+            route_max_share = max(route_max_share, n_shared)
+            if n_shared > 1
+                # Sort shared indices for consistent stacking order across renders
+                pos = findfirst(==(idx), shared)
+                pos === nothing && (pos = 1)
+                center = (n_shared + 1) / 2.0
+                shift = (pos - center) * offset_m
             end
 
-            push!(coords, (base_lon + off_lon, base_lat + off_lat))
+            # Expand to full way geometry (intermediate road nodes)
+            seg_coords = _expand_segment_coords(nid, nid_next, osm_graph)
+
+            # Skip first node if already in coords (junction with previous segment)
+            start_idx = isempty(coords) ? 1 : 2
+
+            for ci in start_idx:length(seg_coords)
+                base_lon, base_lat = seg_coords[ci]
+                off_lon = 0.0
+                off_lat = 0.0
+
+                # Apply perpendicular offset based on local road direction
+                if shift != 0.0 && ci < length(seg_coords)
+                    next_lon, next_lat = seg_coords[ci + 1]
+                    dx = (next_lon - base_lon) * m_per_deg_lon
+                    dy = (next_lat - base_lat) * m_per_deg_lat
+                    seg_len = sqrt(dx^2 + dy^2)
+                    if seg_len > 0.01
+                        perp_x = dy / seg_len
+                        perp_y = -dx / seg_len
+                        off_lon = (shift * perp_x) / m_per_deg_lon
+                        off_lat = (shift * perp_y) / m_per_deg_lat
+                    end
+                end
+
+                push!(coords, (base_lon + off_lon, base_lat + off_lat))
+            end
         end
 
         result[idx] = coords
+        max_sharing[idx] = route_max_share
     end
 
-    return result
+    return result, max_sharing
 end
 
 """
@@ -167,12 +235,12 @@ function compute_stop_metrics(model, stop::BusStop)
     total_pop = 0
     total_value = 0.0
     n_cells = 0
-    shed_cells = Set{Tuple{Int,Int}}()
+    shed_cells = Dict{Tuple{Int,Int}, Float64}()
 
     if !isempty(sheds) && haskey(sheds, stop.node_id)
-        # Network-based walking shed
+        # Network-based walking shed (Dict{cell => walk_distance_km})
         shed_cells = sheds[stop.node_id]
-        for (r, c) in shed_cells
+        for ((r, c), _d) in shed_cells
             p = grid.parcels[r, c]
             total_pop += p.population
             total_value += p.land_value
@@ -191,7 +259,7 @@ function compute_stop_metrics(model, stop::BusStop)
             total_pop += p.population
             total_value += p.land_value
             n_cells += 1
-            push!(shed_cells, (r, c))
+            shed_cells[(r, c)] = dist_m / 1000.0  # store distance in km
         end
     end
 
@@ -200,7 +268,7 @@ function compute_stop_metrics(model, stop::BusStop)
     n_residents = 0
     for agent in allagents(model)
         agent isa Resident || continue
-        if agent.home_zone in shed_cells
+        if haskey(shed_cells, agent.home_zone)
             total_sat += agent.satisfaction
             n_residents += 1
         end
