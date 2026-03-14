@@ -76,12 +76,16 @@ function optimize_routes!(model)
     if transit.optimization_count == 1
         # ── Phase 1: Bootstrap — fill network with diverse routes ──────
         _bootstrap_routes!(model)
+        # Merge stub routes (≤3 stops) into longer neighbours
+        _merge_short_routes!(model)
     else
         # ── Phase 2: Incremental evolution ─────────────────────────────
         _evaluate_previous_modification!(transit)
         _modify_one_route!(model)
         _try_add_new_route!(model)
         _remove_dead_routes!(transit)
+        # Merge any short routes created by dead-stop removal
+        _merge_short_routes!(model)
         _optimize_frequencies!(model)
     end
 
@@ -759,6 +763,142 @@ function _remove_dead_routes!(transit::TransitSystem)
 
     # Clean up inactive routes
     filter!(r -> r.active, transit.routes)
+end
+
+# ── Short route merging (szprycha / spoke) ───────────────────────────────────
+
+"""
+    _merge_short_routes!(model)
+
+Merge active routes with ≤3 stops into longer routes. Short routes are
+"spokes" that can be absorbed by a hub route sharing stops or with a
+nearby terminal.
+
+For each short route, find the best longer route to absorb it:
+1. Shares ≥1 stop, OR has a terminal within 500m
+2. Prefer most shared stops, then closest terminal proximity
+3. Extend target route (prepend/append the short route's unique stops)
+4. Recalculate cost_per_trip on the extended route
+5. Deactivate the short route
+
+Guard: maintain ≥2 active routes for network diversity.
+"""
+function _merge_short_routes!(model)
+    transit = model.transit
+    osm_graph = model.osm_graph_drive
+    cfg = model.config
+
+    n_active = count(r -> r.active, transit.routes)
+    n_active < 3 && return  # need ≥2 after merge → only merge if ≥3 active
+
+    merged_any = false
+    for short_route in transit.routes
+        short_route.active || continue
+        length(short_route.stops) > 3 && continue
+        !isempty(short_route.prev_stops) && continue  # pending evaluation, don't touch
+
+        # Guard: maintain ≥2 active routes
+        n_active = count(r -> r.active, transit.routes)
+        n_active < 3 && break
+
+        short_nodes = Set(s.node_id for s in short_route.stops)
+
+        # Find best target route to absorb this short route
+        best_target = nothing
+        best_shared = 0
+        best_proximity = Inf
+
+        for target in transit.routes
+            target.active || continue
+            target === short_route && continue
+            length(target.stops) <= 3 && continue  # don't merge two short routes
+
+            # Count shared stops
+            target_nodes = Set(s.node_id for s in target.stops)
+            shared = length(short_nodes ∩ target_nodes)
+
+            # Check terminal proximity (if no shared stops)
+            proximity = Inf
+            if shared == 0
+                for t_term in (target.stops[1], target.stops[end])
+                    for s_term in (short_route.stops[1], short_route.stops[end])
+                        d = haversine_km(t_term.lat, t_term.lon, s_term.lat, s_term.lon)
+                        d < proximity && (proximity = d)
+                    end
+                end
+            end
+
+            # Must share stops or have terminal within 500m
+            (shared == 0 && proximity > 0.5) && continue
+
+            # Prefer most shared, then closest proximity
+            if shared > best_shared || (shared == best_shared && proximity < best_proximity)
+                best_target = target
+                best_shared = shared
+                best_proximity = proximity
+            end
+        end
+
+        best_target === nothing && continue
+
+        # Determine which stops from short_route are new to target
+        target_node_set = Set(s.node_id for s in best_target.stops)
+        new_stops = [s for s in short_route.stops if !(s.node_id in target_node_set)]
+        isempty(new_stops) && (short_route.active = false; merged_any = true; continue)
+
+        # Decide prepend vs append by checking all four endpoint combinations.
+        # The join point is where new_stops and target connect, so measure:
+        #   prepend: new_stops[end] → target[1]  (last new stop next to target front)
+        #   append:  target[end] → new_stops[1]   (first new stop next to target back)
+        d_prepend = haversine_km(new_stops[end].lat, new_stops[end].lon,
+                                  best_target.stops[1].lat, best_target.stops[1].lon)
+        d_append = haversine_km(new_stops[1].lat, new_stops[1].lon,
+                                 best_target.stops[end].lat, best_target.stops[end].lon)
+
+        bus_w = model.bus_weights
+        if d_prepend < d_append
+            # Prepend: new_stops travel order preserved, last new stop connects to target front
+            link = shortest_path_nodes(osm_graph, new_stops[end].node_id,
+                                       best_target.stops[1].node_id; weights=bus_w)
+            if !isempty(link) && length(link) >= 2
+                best_target.stops = vcat(new_stops, best_target.stops)
+                if !isempty(best_target.path_nodes) && link[end] == best_target.path_nodes[1]
+                    best_target.path_nodes = vcat(link[1:end-1], best_target.path_nodes)
+                else
+                    best_target.path_nodes = vcat(link, best_target.path_nodes)
+                end
+                best_target.path_nodes = validate_path_continuity(best_target.path_nodes, osm_graph)
+            else
+                continue  # can't find connecting path
+            end
+        else
+            # Append: target back → first new stop, new_stops travel order preserved
+            link = shortest_path_nodes(osm_graph, best_target.stops[end].node_id,
+                                       new_stops[1].node_id; weights=bus_w)
+            if !isempty(link) && length(link) >= 2
+                append!(best_target.stops, new_stops)
+                if !isempty(best_target.path_nodes) && best_target.path_nodes[end] == link[1]
+                    append!(best_target.path_nodes, link[2:end])
+                else
+                    append!(best_target.path_nodes, link)
+                end
+                best_target.path_nodes = validate_path_continuity(best_target.path_nodes, osm_graph)
+            else
+                continue  # can't find connecting path
+            end
+        end
+
+        # Recalculate cost_per_trip for extended target
+        best_target.cost_per_trip = route_distance_km(best_target, osm_graph) * cfg.bus_cost_per_trip_km
+        short_route.active = false
+        merged_any = true
+        @info "Merged short route" short=short_route.name target=best_target.name new_stops=length(new_stops) total_stops=length(best_target.stops)
+    end
+
+    # Clean up deactivated routes
+    if merged_any
+        filter!(r -> r.active, transit.routes)
+    end
 end
 
 # ── Frequency optimization (MILP, route selection fixed) ─────────────────────

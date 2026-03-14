@@ -1493,3 +1493,14 @@ suburbanization of employment (edge cities).
 - [x] D1: Enhanced `run_budget_sweep.jl` — `ENHANCED=1` adds zoom pass around knee + stability panel + threshold report
 - [x] D2: New `run_carfree_analysis.jl` — Stage 1 (broad 30-run sweep) + Stage 2 (deep runs + policy packages) + JSON/MD/SVG output
 - [x] D3: Makefile targets — `budget-analysis`, `carfree-analysis`
+
+## Phase 15.5: Frame Rendering Polish + Route Merging
+
+- [x] E: Growth rate 0.05→0.01 (2× real, 4% annual). Frame mode: override 0.05 + time_multiplier=10 (1 step ≈ 2.5y display)
+- [x] A: Navy→yellow starlight palette (HSL sweep 225°→50°, sat 0.35→0.70, lum 0.20→0.65)
+- [x] B: Base layer — 65% alpha boost (×1.65), two-pass outline rendering for primary/tertiary roads
+- [x] C: Tiered bus stop markers (1/2-3/4+ routes as concentric circles, terminals=triangles, stations=squares)
+- [x] D: Village labels with rolling EMA (α=0.3), skip zero-init, per-session cache with step-1 reset
+- [x] F: Short route merging — `_merge_short_routes!()` absorbs ≤3-stop routes into longer neighbours
+- [x] Tests: 60,522 pass
+- [x] Code review: fixed prepend/append endpoint logic, JSON year consistency, EMA cache reset

@@ -6,12 +6,13 @@ population data for debugging and analysis. The PNG sequence is stitched
 into an MP4 by ffmpeg in `run_export.jl`.
 
 Layers (bottom → top):
-1. Population density heatmap (Gaussian-smoothed, YlOrRd, quantile-normalized)
-2. Base layer (roads, railways, water — subtle context)
-3. Bus route lines (offset, colored by route index)
-4. Transit stops (white dots, black stroke — no labels for cleaner animation)
-5. Stop modifications overlay (added/moved/removed markers with fade-out)
-6. Step counter overlay ("Step N | Year Y.Q") + ridership/cycling stats
+1. Population density heatmap (blue empty → blue-green-red populated, square cells)
+2. Base layer (roads, railways, water — visible grayscale context)
+3. Bus route lines (offset, colored by route index, multiline for shared segments)
+4. Transit stops (white dots, black stroke)
+5. Village labels with daily passenger counts (for bus-connected villages)
+6. Stop modifications overlay (added/moved/removed markers with fade-out)
+7. Status bar (bottom-left: year, population, bus/train/cycling stats)
 
 Reuses:
 - `build_data_matrix()` from raster_utils.jl
@@ -40,10 +41,14 @@ Font sizes and line widths scale proportionally.
 - `resolution`: pixel size of square frame (default 1080, use 3840 for 4K)
 """
 function export_frame(model, frames_dir::String, step::Int;
-                      osm_graph=nothing, resolution::Int=1080)
+                      osm_graph=nothing, resolution::Int=1080,
+                      time_multiplier::Float64=1.0)
     grid = model.zone_grid
     transit = model.transit
     osm_g = osm_graph !== nothing ? osm_graph : model.osm_graph_drive
+
+    # Clear EMA cache at first frame (prevents stale data from REPL reuse)
+    step == 1 && empty!(_RIDERSHIP_EMA)
 
     # Scale factor for fonts and line widths relative to 1080p baseline
     scale = resolution / 1080.0
@@ -57,8 +62,10 @@ function export_frame(model, frames_dir::String, step::Int;
     ylims!(ax, grid.min_lat, grid.max_lat)
 
     # ── Layer 1: Population density heatmap ──────────────────────────────
-    # Gaussian-smoothed (σ=3 → ~150m), quantile-normalized at 95th percentile
-    pop_mat = build_data_matrix(grid, p -> Float64(p.population); smooth_σ=3.0)
+    # Blue (empty) → green (low pop) → red (high pop)
+    # Cells rendered as visible squares, not smoothed pixels.
+    # Saturation is moderate (HSL-based): populated areas are more vivid.
+    pop_mat = build_data_matrix(grid, p -> Float64(p.population); smooth_σ=2.0)
 
     nonzero = filter(x -> x > 0.01, vec(pop_mat))
     clip_max = isempty(nonzero) ? 1.0 : quantile(nonzero, 0.95)
@@ -68,28 +75,34 @@ function export_frame(model, frames_dir::String, step::Int;
     for i in eachindex(pop_mat)
         v = pop_mat[i]
         if v < 0.01
-            # Light gray for empty cells
-            color_mat[i] = RGBAf(0.92, 0.92, 0.92, 1.0)
+            # Navy blue night sky — HSL(225°, 0.45, 0.15)
+            r, g, b = _hsl_to_rgb(225.0, 0.45, 0.15)
+            color_mat[i] = RGBAf(r, g, b, 1.0)
         else
-            # YlOrRd: yellow (low) → orange → red (high)
+            # Navy → amber → yellow starlight gradient
+            # t=0 (low pop): dark navy, t=1 (high pop): bright yellow
             t = clamp(v / clip_max, 0.0, 1.0)
-            r = clamp(1.0, 0.0, 1.0)
-            g = clamp(1.0 - 0.7t, 0.0, 1.0)
-            b = clamp(0.2 - 0.2t, 0.0, 1.0)
-            color_mat[i] = RGBAf(r, g, b, 0.85)
+            # Hue: 225° (navy) → 50° (yellow) — sweep through warm tones
+            hue = 225.0 - 175.0 * t
+            # Saturation: 0.35 (muted) → 0.70 (vivid)
+            sat = 0.35 + 0.35 * t
+            # Lightness: 0.20 (dark) → 0.65 (bright starlight)
+            lum = 0.20 + 0.45 * t
+            r, g, b = _hsl_to_rgb(hue, sat, lum)
+            color_mat[i] = RGBAf(r, g, b, 1.0)
         end
     end
     image!(ax, lons[1]..lons[end], lats[1]..lats[end], color_mat)
 
-    # ── Layer 2: Base layer (subtle road/railway context) ────────────────
+    # ── Layer 2: Base layer (visible grayscale road/railway context) ────
     if !isempty(model.road_segments)
-        draw_base_layer!(ax, model.map_features; style=:data,
+        draw_base_layer!(ax, model.map_features; style=:frame,
                          road_segments=model.road_segments)
     else
-        draw_base_layer!(ax, model.map_features; style=:data)
+        draw_base_layer!(ax, model.map_features; style=:frame)
     end
 
-    # ── Layer 3: Bus routes (offset, colored) ────────────────────────────
+    # ── Layer 3: Bus routes (offset, colored, multiline for shared) ────
     (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
     for (i, route) in enumerate(transit.routes)
         route.active || continue
@@ -103,17 +116,14 @@ function export_frame(model, frames_dir::String, step::Int;
         end
     end
 
-    # ── Layer 4: Transit stops (white dots, no labels) ───────────────────
-    stops = all_unique_stops(transit)
-    if !isempty(stops)
-        slons = [s.lon for s in stops]
-        slats = [s.lat for s in stops]
-        scatter!(ax, slons, slats;
-            color=:white, markersize=5*scale, marker=:circle,
-            strokecolor=:black, strokewidth=1.0*scale)
-    end
+    # ── Layer 4: Transit stops (tiered by route count, train stations) ──
+    _draw_tiered_stops!(ax, transit, model.map_features, scale)
 
-    # ── Layer 5: Stop modifications overlay (added/moved/removed markers) ──
+    # ── Layer 5: Village labels with daily passenger counts ─────────────
+    # For each village/hamlet/town near a bus stop, show name + daily pax
+    _draw_village_transit_labels!(ax, model, scale)
+
+    # ── Layer 6: Stop modifications overlay (added/moved/removed markers)
     # Recent stop changes fade out over 6 steps for visual continuity.
     # Green diamond = added, orange triangle = moved_to, red × = removed/moved_from
     fade_steps = 6
@@ -141,43 +151,39 @@ function export_frame(model, frames_dir::String, step::Int;
         end
     end
 
-    # ── Layer 6: HUD overlay (top-left, white text with dark shadow) ────
-    # Line 1: step/year counter
-    steps_per_year = model.config.steps_per_year
-    year = step / steps_per_year
-    year_str = isinteger(year) ? string(Int(year)) : string(round(year, digits=2))
-    line1 = "Step $step | Year $year_str"
+    # ── Layer 7: Status bar (bottom-left) ──────────────────────────────
+    cfg = model.config
+    steps_per_year = cfg.steps_per_year
+    # time_multiplier scales the displayed year (frame mode: 1 step ≈ 2.5 years)
+    year = step * time_multiplier / steps_per_year
+    year_str = isinteger(year) ? string(Int(year)) : string(round(year, digits=1))
 
-    # Line 2: ridership stats from metrics_history
     h = model.metrics_history
+    total_pop = round(Int, h[:population][end])
     bus_pax = round(Int, h[:mode_bus][end])
     train_pax = round(Int, h[:mode_train][end])
     cyclists = round(Int, h[:mode_cycle][end])
-    line2 = "Bus: $bus_pax | Train: $train_pax | Cycling: $cyclists"
 
-    # Position in data coordinates: top-left corner with small margin
-    lon_margin = (grid.max_lon - grid.min_lon) * 0.03
-    lat_margin = (grid.max_lat - grid.min_lat) * 0.03
+    # Single status line at bottom-left
+    status = "Year $year_str | Pop: $total_pop | Bus: $bus_pax | Train: $train_pax | Cycling: $cyclists"
+
+    # Position: bottom-left corner, 2-8px from bottom edge
+    lon_margin = (grid.max_lon - grid.min_lon) * 0.01
+    lat_margin = (grid.max_lat - grid.min_lat) * 0.008  # ~2-8px from bottom
     lx = grid.min_lon + lon_margin
-    ly1 = grid.max_lat - lat_margin
+    ly = grid.min_lat + lat_margin
 
-    # Helper: draw text with dark shadow outline for readability
-    function _hud_text!(ax, x, y, txt; fontsize=16)
-        shadow_off = round(Int, 2 * scale)
-        for dx in [-shadow_off, 0, shadow_off], dy in [-shadow_off, 0, shadow_off]
-            (dx == 0 && dy == 0) && continue
-            text!(ax, x, y; text=txt, fontsize=fontsize,
-                color=RGBAf(0, 0, 0, 0.7),
-                align=(:left, :top), offset=(dx, dy))
-        end
-        text!(ax, x, y; text=txt, fontsize=fontsize,
-            color=:white, align=(:left, :top))
+    # Draw text with dark shadow outline for readability
+    fs = round(Int, 12*scale)
+    shadow_off = max(1, round(Int, 1.5 * scale))
+    for dx in [-shadow_off, 0, shadow_off], dy in [-shadow_off, 0, shadow_off]
+        (dx == 0 && dy == 0) && continue
+        text!(ax, lx, ly; text=status, fontsize=fs,
+            color=RGBAf(0, 0, 0, 0.8),
+            align=(:left, :bottom), offset=(dx, dy))
     end
-
-    _hud_text!(ax, lx, ly1, line1; fontsize=round(Int, 16*scale))
-    # Second line offset below first
-    ly2 = ly1 - (grid.max_lat - grid.min_lat) * 0.035
-    _hud_text!(ax, lx, ly2, line2; fontsize=round(Int, 13*scale))
+    text!(ax, lx, ly; text=status, fontsize=fs,
+        color=:white, align=(:left, :bottom))
 
     # ── Save PNG ─────────────────────────────────────────────────────────
     mkpath(frames_dir)
@@ -185,10 +191,249 @@ function export_frame(model, frames_dir::String, step::Int;
     save(joinpath(frames_dir, "$(basename).png"), fig; px_per_unit=1)
 
     # ── Save JSON sidecar (routes + population data for debugging) ─────
-    _export_frame_json(model, frames_dir, basename, step)
+    _export_frame_json(model, frames_dir, basename, step;
+                       time_multiplier=time_multiplier)
 
     return nothing
 end
+
+# ── HSL → RGB conversion ────────────────────────────────────────────────────
+
+"""
+    _hsl_to_rgb(h, s, l) -> (r, g, b)
+
+Convert HSL color (hue 0-360, saturation 0-1, lightness 0-1) to RGB (0-1).
+Standard algorithm from CSS Color Module Level 3.
+"""
+function _hsl_to_rgb(h::Float64, s::Float64, l::Float64)
+    h = mod(h, 360.0)
+    c = (1.0 - abs(2.0 * l - 1.0)) * s
+    x = c * (1.0 - abs(mod(h / 60.0, 2.0) - 1.0))
+    m = l - c / 2.0
+
+    r1, g1, b1 = if h < 60
+        (c, x, 0.0)
+    elseif h < 120
+        (x, c, 0.0)
+    elseif h < 180
+        (0.0, c, x)
+    elseif h < 240
+        (0.0, x, c)
+    elseif h < 300
+        (x, 0.0, c)
+    else
+        (c, 0.0, x)
+    end
+
+    return (clamp(r1 + m, 0.0, 1.0),
+            clamp(g1 + m, 0.0, 1.0),
+            clamp(b1 + m, 0.0, 1.0))
+end
+
+# ── Tiered bus stop rendering ─────────────────────────────────────────────────
+
+"""
+    _draw_tiered_stops!(ax, transit, features, scale)
+
+Draw transit stops with visual tiers based on route connectivity:
+- 1 route: single circle (4px)
+- 2-3 routes: double concentric circles (8px outer, 4px inner)
+- 4+ routes: triple concentric circles (12, 8, 4px)
+- Terminal stops (first/last of route): blue triangle (6px)
+- Train stations (from features.points): blue square (8px)
+
+All markers use transit blue: fill RGBAf(0.2, 0.4, 0.8, 0.9),
+stroke RGBAf(0.1, 0.2, 0.5, 0.95).
+"""
+function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, scale::Float64)
+    fill_color = RGBAf(0.2, 0.4, 0.8, 0.9)
+    stroke_color = RGBAf(0.1, 0.2, 0.5, 0.95)
+
+    # Count routes per stop node_id
+    routes_per_stop = Dict{Int, Int}()
+    terminal_nodes = Set{Int}()
+    for route in transit.routes
+        route.active || continue
+        isempty(route.stops) && continue
+        seen_in_route = Set{Int}()
+        for s in route.stops
+            if !(s.node_id in seen_in_route)
+                push!(seen_in_route, s.node_id)
+                routes_per_stop[s.node_id] = get(routes_per_stop, s.node_id, 0) + 1
+            end
+        end
+        # Mark terminals (first and last stop)
+        push!(terminal_nodes, route.stops[1].node_id)
+        push!(terminal_nodes, route.stops[end].node_id)
+    end
+
+    # Collect unique stops with their positions
+    stop_positions = Dict{Int, Tuple{Float64, Float64}}()  # node_id → (lon, lat)
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            haskey(stop_positions, s.node_id) || (stop_positions[s.node_id] = (s.lon, s.lat))
+        end
+    end
+
+    # Train station node_ids (for square markers)
+    train_station_coords = Tuple{Float64, Float64}[]
+    for p in features.points
+        p.feature_type == :train_station || continue
+        push!(train_station_coords, (p.lon, p.lat))
+    end
+
+    # Draw concentric circles by tier (larger rings first for proper layering)
+    for tier in (3, 2, 1)
+        lons_t = Float64[]
+        lats_t = Float64[]
+        for (nid, (lon, lat)) in stop_positions
+            ncount = get(routes_per_stop, nid, 1)
+            match = if tier == 3
+                ncount >= 4
+            elseif tier == 2
+                ncount >= 2
+            else
+                true  # all stops get the inner circle
+            end
+            if match
+                push!(lons_t, lon)
+                push!(lats_t, lat)
+            end
+        end
+        isempty(lons_t) && continue
+        ms = if tier == 3
+            12 * scale
+        elseif tier == 2
+            8 * scale
+        else
+            4 * scale
+        end
+        scatter!(ax, lons_t, lats_t;
+            color=fill_color, markersize=ms, marker=:circle,
+            strokecolor=stroke_color, strokewidth=1.0*scale)
+    end
+
+    # Terminal stops: blue triangle on top
+    term_lons = Float64[]
+    term_lats = Float64[]
+    for nid in terminal_nodes
+        haskey(stop_positions, nid) || continue
+        lon, lat = stop_positions[nid]
+        push!(term_lons, lon)
+        push!(term_lats, lat)
+    end
+    if !isempty(term_lons)
+        scatter!(ax, term_lons, term_lats;
+            color=fill_color, markersize=6*scale, marker=:utriangle,
+            strokecolor=stroke_color, strokewidth=1.0*scale)
+    end
+
+    # Train stations: blue square
+    if !isempty(train_station_coords)
+        scatter!(ax, [c[1] for c in train_station_coords],
+                     [c[2] for c in train_station_coords];
+            color=fill_color, markersize=8*scale, marker=:rect,
+            strokecolor=stroke_color, strokewidth=1.2*scale)
+    end
+end
+
+# ── Ridership EMA cache for village labels ────────────────────────────────────
+
+# Exponential moving average of ridership per stop node_id.
+# Persists across frames within a session to smooth out per-step noise.
+# α=0.3: 30% weight on new observation, 70% on prior EMA.
+const _RIDERSHIP_EMA = Dict{Int, Float64}()
+const _RIDERSHIP_EMA_ALPHA = 0.3
+
+# ── Village transit labels ───────────────────────────────────────────────────
+
+"""
+    _draw_village_transit_labels!(ax, model, scale)
+
+For each village/hamlet/town in the map features, check if there's a bus stop
+within 500m. If so, draw the village name with total daily passengers
+(boardings + alightings at nearby stops).
+
+Label format: "Village Name (42/day)" — white text with dark outline.
+"""
+function _draw_village_transit_labels!(ax, model, scale::Float64)
+    features = model.map_features
+    transit = model.transit
+    isempty(features.places) && return
+
+    # Collect all active stops with their ridership
+    active_stops = BusStop[]
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            push!(active_stops, s)
+        end
+    end
+    isempty(active_stops) && return
+
+    # Update EMA for all active stops (once per frame)
+    seen_ema = Set{Int}()
+    for s in active_stops
+        s.node_id in seen_ema && continue
+        push!(seen_ema, s.node_id)
+        obs = s.daily_boardings + s.daily_alightings
+        obs < 0.01 && !haskey(_RIDERSHIP_EMA, s.node_id) && continue  # skip zero-init
+        if haskey(_RIDERSHIP_EMA, s.node_id)
+            _RIDERSHIP_EMA[s.node_id] = (1 - _RIDERSHIP_EMA_ALPHA) * _RIDERSHIP_EMA[s.node_id] +
+                                         _RIDERSHIP_EMA_ALPHA * obs
+        else
+            _RIDERSHIP_EMA[s.node_id] = obs  # seed with first nonzero observation
+        end
+    end
+
+    # For each place, find nearby stops (within 500m) and sum EMA ridership
+    for place in features.places
+        place.place_type in (:village, :hamlet, :town, :suburb) || continue
+        isempty(place.name) && continue
+
+        total_pax = 0.0
+        has_stop = false
+        seen_nodes = Set{Int}()
+        for s in active_stops
+            s.node_id in seen_nodes && continue
+            dist_km = UrbanGrowth.haversine_km(place.lat, place.lon, s.lat, s.lon)
+            if dist_km <= 0.5  # 500m
+                push!(seen_nodes, s.node_id)
+                has_stop = true
+                total_pax += get(_RIDERSHIP_EMA, s.node_id, 0.0)
+            end
+        end
+        has_stop || continue
+
+        pax = round(Int, total_pax)
+        label = pax > 0 ? "$(place.name) ($pax/day)" : place.name
+
+        # Font size by settlement type
+        fs = if place.place_type == :town
+            round(Int, 11 * scale)
+        elseif place.place_type == :village
+            round(Int, 9 * scale)
+        else  # hamlet, suburb
+            round(Int, 7 * scale)
+        end
+
+        # White text with dark outline, positioned above the place point
+        shadow_off = max(1, round(Int, 1.0 * scale))
+        y_offset = round(Int, 8 * scale)  # shift label above the point
+        for dx in [-shadow_off, 0, shadow_off], dy in [-shadow_off, 0, shadow_off]
+            (dx == 0 && dy == 0) && continue
+            text!(ax, place.lon, place.lat; text=label, fontsize=fs,
+                color=RGBAf(0, 0, 0, 0.7),
+                align=(:center, :bottom), offset=(dx, dy + y_offset))
+        end
+        text!(ax, place.lon, place.lat; text=label, fontsize=fs,
+            color=RGBAf(1.0, 1.0, 0.9, 0.95),
+            align=(:center, :bottom), offset=(0, y_offset))
+    end
+end
+
+# ── JSON sidecar ─────────────────────────────────────────────────────────────
 
 """
     _export_frame_json(model, frames_dir, basename, step)
@@ -203,13 +448,14 @@ Contents:
 - `transit`: system totals + per-route details with per-stop ridership
 - `walking_sheds`: summary statistics
 """
-function _export_frame_json(model, frames_dir::String, basename::String, step::Int)
+function _export_frame_json(model, frames_dir::String, basename::String, step::Int;
+                            time_multiplier::Float64=1.0)
     cfg = model.config
     grid = model.zone_grid
     transit = model.transit
     sheds = model.walking_sheds
 
-    year = step / cfg.steps_per_year
+    year = step * time_multiplier / cfg.steps_per_year
     h = model.metrics_history
     n = length(h[:population])
 

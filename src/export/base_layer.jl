@@ -39,49 +39,54 @@ function draw_base_layer!(ax, features::MapFeatures;
         return
     end
 
-    # ── Data style: subtle base for heatmaps ──────────────────────────────
+    # ── :data or :frame style ────────────────────────────────────────────
+    # :frame uses stronger alpha/linewidth for animation frames (dark bg)
+    frame = (style == :frame)
 
     # 1. Polygon outlines (below data layer)
-    _draw_polygon_outlines!(ax, features)
+    _draw_polygon_outlines!(ax, features; strong=frame)
 
-    # 2. Road network + railways (subtle lines)
+    # 2. Road network + railways
     if !isempty(road_segments)
-        # Use classified road segments with subdued styling for data maps
-        _draw_base_roads_classified!(ax, road_segments)
-        # Still draw railways and waterways from features
-        _draw_base_nonroad_lines!(ax, features)
+        _draw_base_roads_classified!(ax, road_segments; strong=frame)
+        _draw_base_nonroad_lines!(ax, features; strong=frame)
     else
-        _draw_base_lines!(ax, features)
+        _draw_base_lines!(ax, features; strong=frame)
     end
 
     # 3. Point markers (landmarks)
     _draw_base_markers!(ax, features)
 
-    # 4. Place name labels (topmost)
-    _draw_base_labels!(ax, features)
+    # 4. Place name labels (topmost) — skip for :frame (handled by village layer)
+    if !frame
+        _draw_base_labels!(ax, features)
+    end
 end
 
 # ── Polygon outlines ──────────────────────────────────────────────────────────
 
-function _draw_polygon_outlines!(ax, features::MapFeatures)
+function _draw_polygon_outlines!(ax, features::MapFeatures; strong::Bool=false)
+    # strong=true: higher alpha for animation frames with colored background
+    a_water = strong ? 0.6 : 0.4
+    a_forest = strong ? 0.45 : 0.3
+    a_park = strong ? 0.4 : 0.3
+    sw = strong ? 1.5 : 1.0
+
     for poly in features.polygons
         length(poly.lons) >= 3 || continue
 
         if poly.feature_type == :water
-            # Thin blue outline, no fill
             try
                 pts = [Point2f(poly.lons[i], poly.lats[i]) for i in eachindex(poly.lons)]
                 poly!(ax, pts; color=RGBAf(0, 0, 0, 0),
-                    strokecolor=RGBAf(0.3, 0.5, 0.9, 0.4), strokewidth=1.0)
+                    strokecolor=RGBAf(0.3, 0.5, 0.9, a_water), strokewidth=sw)
             catch; end
         elseif poly.feature_type == :forest
-            # Thin green dashed outline, no fill
             lines!(ax, poly.lons, poly.lats;
-                color=RGBAf(0.2, 0.5, 0.2, 0.3), linewidth=0.8, linestyle=:dash)
+                color=RGBAf(0.2, 0.5, 0.2, a_forest), linewidth=0.8, linestyle=:dash)
         elseif poly.feature_type == :park
-            # Thin teal dotted outline + name label if named
             lines!(ax, poly.lons, poly.lats;
-                color=RGBAf(0.1, 0.6, 0.5, 0.3), linewidth=0.5, linestyle=:dot)
+                color=RGBAf(0.1, 0.6, 0.5, a_park), linewidth=0.5, linestyle=:dot)
             if !isempty(poly.name)
                 mid = div(length(poly.lons), 2)
                 mid > 0 && text!(ax, poly.lons[mid], poly.lats[mid];
@@ -90,73 +95,105 @@ function _draw_polygon_outlines!(ax, features::MapFeatures)
                     align=(:center, :center))
             end
         end
-        # Industrial, cemetery, playground, square: skip (not useful as base context)
     end
 end
 
 # ── Classified roads for data map base (subtle, type-aware) ───────────────────
 
-"""Draw classified road segments with subdued styling for data map backgrounds."""
-function _draw_base_roads_classified!(ax, segments::Vector{RoadSegment})
+"""Draw classified road segments with subdued styling for data map backgrounds.
+
+When `strong=true` (frame mode), uses boosted alphas (original × 1.65) and
+two-pass rendering for primary/secondary and tertiary roads: a dark outline
+underneath (wider) with the fill color on top, for visibility on dark navy bg.
+"""
+function _draw_base_roads_classified!(ax, segments::Vector{RoadSegment}; strong::Bool=false)
     # Sort by priority so important roads draw on top
     sorted = sort(segments, by = s -> get(UrbanGrowth._ROAD_PRIORITY, s.highway_type, 0))
-    for seg in sorted
-        # Subdued version of the road style (lower alpha, thinner)
-        if seg.highway_type in (:primary, :secondary)
-            lines!(ax, seg.node_lons, seg.node_lats;
-                color=RGBAf(0.35, 0.35, 0.35, 0.4), linewidth=1.0)
-        elseif seg.highway_type == :tertiary
-            lines!(ax, seg.node_lons, seg.node_lats;
-                color=RGBAf(0.4, 0.4, 0.4, 0.3), linewidth=0.7)
-        elseif seg.highway_type == :residential
-            lines!(ax, seg.node_lons, seg.node_lats;
-                color=RGBAf(0.5, 0.5, 0.5, 0.2), linewidth=0.4)
+
+    # Pass 1: outlines (strong/frame mode only, primary/secondary + tertiary)
+    if strong
+        for seg in sorted
+            if seg.highway_type in (:primary, :secondary)
+                # Outline: dark stroke, fill alpha × 0.7, linewidth = fill + 1.2
+                lines!(ax, seg.node_lons, seg.node_lats;
+                    color=RGBAf(0.05, 0.05, 0.05, 0.66 * 0.7), linewidth=1.4 + 1.2)
+            elseif seg.highway_type == :tertiary
+                lines!(ax, seg.node_lons, seg.node_lats;
+                    color=RGBAf(0.05, 0.05, 0.05, 0.50 * 0.7), linewidth=1.0 + 0.8)
+            end
         end
-        # Skip service/path/unclassified for data maps (too cluttered)
+    end
+
+    # Pass 2: fill colors
+    for seg in sorted
+        if seg.highway_type in (:primary, :secondary)
+            a = strong ? 0.66 : 0.4      # 0.4 × 1.65 = 0.66
+            lw = strong ? 1.4 : 1.0
+            c = strong ? 0.25 : 0.35
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(c, c, c, a), linewidth=lw)
+        elseif seg.highway_type == :tertiary
+            a = strong ? 0.50 : 0.3       # 0.3 × 1.65 ≈ 0.50
+            lw = strong ? 1.0 : 0.7
+            c = strong ? 0.30 : 0.40
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(c, c, c, a), linewidth=lw)
+        elseif seg.highway_type == :residential
+            a = strong ? 0.33 : 0.2       # 0.2 × 1.65 = 0.33
+            lw = strong ? 0.6 : 0.4
+            c = strong ? 0.40 : 0.50
+            lines!(ax, seg.node_lons, seg.node_lats;
+                color=RGBAf(c, c, c, a), linewidth=lw)
+        end
     end
 end
 
 """Draw non-road lines (railways, waterways, boundaries) from features."""
-function _draw_base_nonroad_lines!(ax, features::MapFeatures)
+function _draw_base_nonroad_lines!(ax, features::MapFeatures; strong::Bool=false)
     for line in features.lines
         length(line.lons) >= 2 || continue
         if line.feature_type == :railway
+            a = strong ? 0.6 : 0.4
+            lw = strong ? 1.4 : 1.0
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.3, 0.3, 0.3, 0.4), linewidth=1.0, linestyle=:dash)
+                color=RGBAf(0.2, 0.2, 0.2, a), linewidth=lw, linestyle=:dash)
         elseif line.feature_type == :waterway
+            a = strong ? 0.6 : 0.4
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.2, 0.4, 0.85, 0.4), linewidth=0.8)
+                color=RGBAf(0.2, 0.4, 0.85, a), linewidth=0.8)
         elseif line.feature_type == :admin_boundary
+            a = strong ? 0.35 : 0.2
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.8, 0.2, 0.2, 0.2), linewidth=0.5, linestyle=:dot)
+                color=RGBAf(0.8, 0.2, 0.2, a), linewidth=0.5, linestyle=:dot)
         end
     end
 end
 
 # ── Lines (roads, railways, waterways) — legacy unclassified ──────────────────
 
-function _draw_base_lines!(ax, features::MapFeatures)
+function _draw_base_lines!(ax, features::MapFeatures; strong::Bool=false)
     for line in features.lines
         length(line.lons) >= 2 || continue
 
         if line.feature_type == :road
-            # Thin gray road lines — only primary/secondary visible
+            a = strong ? 0.5 : 0.3
+            lw = strong ? 0.8 : 0.5
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.4, 0.4, 0.4, 0.3), linewidth=0.5)
+                color=RGBAf(0.35, 0.35, 0.35, a), linewidth=lw)
         elseif line.feature_type == :railway
-            # Thin dark dashed railways
+            a = strong ? 0.6 : 0.4
+            lw = strong ? 1.4 : 1.0
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.3, 0.3, 0.3, 0.4), linewidth=1.0, linestyle=:dash)
+                color=RGBAf(0.2, 0.2, 0.2, a), linewidth=lw, linestyle=:dash)
         elseif line.feature_type == :waterway
-            # Thin blue waterways
+            a = strong ? 0.6 : 0.4
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.2, 0.4, 0.85, 0.4), linewidth=0.8)
+                color=RGBAf(0.2, 0.4, 0.85, a), linewidth=0.8)
         elseif line.feature_type == :admin_boundary
-            # Very subtle red dotted admin borders
+            a = strong ? 0.35 : 0.2
             lines!(ax, line.lons, line.lats;
-                color=RGBAf(0.8, 0.2, 0.2, 0.2), linewidth=0.5, linestyle=:dot)
+                color=RGBAf(0.8, 0.2, 0.2, a), linewidth=0.5, linestyle=:dot)
         elseif line.feature_type == :pedestrian
-            # Thin orange dotted pedestrian zones
             lines!(ax, line.lons, line.lats;
                 color=RGBAf(0.8, 0.5, 0.2, 0.3), linewidth=0.5, linestyle=:dot)
         end

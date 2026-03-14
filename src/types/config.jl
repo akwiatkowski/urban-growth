@@ -185,9 +185,10 @@ Base.@kwdef mutable struct SimConfig
     #   provide transport if school > 3 km for grades 1-4.
     school_max_km::Float64 = 3.0
 
-    # Population growth rate per simulation step (~0.5% per quarter ≈ 2% annual).
-    # Source: GUS data, gmina Pobiedziska grew ~2%/year 2010-2020.
-    growth_rate_per_step::Float64 = 0.005
+    # Population growth rate per simulation step (~1% per quarter ≈ 4% annual).
+    # Accelerated 2× from real GUS data (gmina Pobiedziska ~2%/year 2010-2020)
+    # to make simulation dynamics visible while keeping growth realistic.
+    growth_rate_per_step::Float64 = 0.01
 
     # External employment centers (populated from YAML external_cities section)
     external_cities::Vector{ExternalCity} = ExternalCity[]

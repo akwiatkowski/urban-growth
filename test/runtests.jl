@@ -60,7 +60,7 @@ using UrbanGrowth
         @test cfg12.train_access_km == 1.0
         @test cfg12.commute_misery_min == 90.0
         @test cfg12.school_max_km == 3.0
-        @test cfg12.growth_rate_per_step == 0.005
+        @test cfg12.growth_rate_per_step == 0.01
     end
 
     @testset "Haversine" begin

@@ -71,6 +71,15 @@ frame_size = frame_res == "4k" ? 3840 : parse(Int, frame_res)
 cfg = load_config(location)
 cfg.bus_budget = bus_budget
 
+# Frame mode: accelerate growth 5× (0.05/step) and time display 10×
+# so each step ≈ 2.5 years visually — makes animation dynamics clearly visible.
+frame_time_multiplier = 1.0
+if frames_mode
+    cfg.growth_rate_per_step = 0.05
+    frame_time_multiplier = 10.0
+    @info "Frame mode overrides" growth_rate=cfg.growth_rate_per_step time_multiplier=frame_time_multiplier
+end
+
 # Dynamic budget: activated when any formula ENV var is set.
 # When BUS_BUDGET is set without formula vars, uses flat mode (no dynamic recomputation).
 if haskey(ENV, "BUS_BUDGET_BASE") || haskey(ENV, "BUS_BUDGET_PER_CAPITA") || haskey(ENV, "BUS_BUDGET_PER_PASSENGER")
@@ -140,7 +149,8 @@ for i in 1:steps
     # Render animation frame after each step
     if frames_mode
         t_frame = time_ns()
-        export_frame(model, frames_dir, i; osm_graph=osm_graph, resolution=frame_size)
+        export_frame(model, frames_dir, i; osm_graph=osm_graph, resolution=frame_size,
+                     time_multiplier=frame_time_multiplier)
         frame_ms = (time_ns() - t_frame) / 1e6
         @info "  Frame $i rendered ($(round(frame_ms, digits=1)) ms)"
     end
