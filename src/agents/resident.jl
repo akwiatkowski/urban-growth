@@ -71,8 +71,9 @@ function compute_commute_time(model, agent::Resident)
     elseif agent.commute_mode == :cycle
         return (d_km / cfg.cycle_speed_kmh) * 60.0
     elseif agent.commute_mode == :bus
-        walk_km = _nearest_stop_walk_km(model, agent.home_zone)
-        return _compute_bus_time(d_km, _average_peak_frequency(model), cfg;
+        # Use cached per-zone walk distance and cached peak frequency (Part 2A/2B)
+        walk_km = get(model.cached_stop_walk_km, agent.home_zone, cfg.walk_to_stop_km)
+        return _compute_bus_time(d_km, model.cached_avg_peak_freq, cfg;
                                  walk_to_stop_km=walk_km)
     else  # :walk
         return (d_km / cfg.walk_speed_kmh) * 60.0
@@ -265,8 +266,9 @@ function maybe_relocate!(model, agent::Resident)
 
     if best_zone != agent.home_zone
         old_zone = agent.home_zone
-        grid.parcels[old_zone...].population -= 1
-        grid.parcels[best_zone...].population += 1
+        pop_delta = round(Int, agent.weight)
+        grid.parcels[old_zone...].population -= pop_delta
+        grid.parcels[best_zone...].population += pop_delta
         agent.home_zone = best_zone
         agent.years_at_location = 0
 

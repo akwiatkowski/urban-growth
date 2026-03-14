@@ -162,6 +162,22 @@ function get_osm_bounds(cfg::SimConfig)
     )
 end
 
+# ── SSSP cache for shortest_path_nodes ────────────────────────────────────────
+# Route optimizer calls shortest_path_nodes from the same source nodes repeatedly
+# (center node, station nodes). Cache Dijkstra results to avoid redundant O(E log V).
+# Key = (source_graph_idx, objectid(weights)), Value = DijkstraState.
+const _SSSP_CACHE = Dict{Tuple{Int, UInt64}, Any}()
+const _SSSP_CACHE_MAX = 50
+
+"""
+    clear_sssp_cache!()
+
+Clear the SSSP cache. Called at model init to avoid stale data.
+"""
+function clear_sssp_cache!()
+    empty!(_SSSP_CACHE)
+end
+
 # ── Graph algorithms ──────────────────────────────────────────────────────────
 
 """
@@ -219,7 +235,18 @@ function shortest_path_nodes(osm_graph, node_id_a::Int, node_id_b::Int;
 
     g = osm_graph.graph
     w = weights !== nothing ? weights : osm_graph.weights
-    ds = Graphs.dijkstra_shortest_paths(g, idx_a, w)
+
+    # Use SSSP cache: Dijkstra from the same source with same weights → reuse result.
+    # Each SSSP gives paths to ALL nodes, so repeated calls from the same source are free.
+    w_hash = objectid(w)
+    cache_key = (idx_a, w_hash)
+    ds = get(_SSSP_CACHE, cache_key, nothing)
+    if ds === nothing
+        ds = Graphs.dijkstra_shortest_paths(g, idx_a, w)
+        # Evict entire cache when full (simple strategy for bounded memory)
+        length(_SSSP_CACHE) >= _SSSP_CACHE_MAX && empty!(_SSSP_CACHE)
+        _SSSP_CACHE[cache_key] = ds
+    end
 
     isinf(ds.dists[idx_b]) && return Int[]
 

@@ -17,10 +17,10 @@ headless:
 		for i in 1:20; Agents.step!(model, 1); end; \
 		h = model.metrics_history; \
 		println("Location: ", model.config.location_name); \
-		println("Population: ", Int(h[:population][end])); \
+		println("Population: ", round(Int, h[:population][end])); \
 		println("Avg commute: ", round(h[:avg_commute][end], digits=1), " min"); \
 		println("Satisfaction: ", round(h[:avg_satisfaction][end], digits=3)); \
-		println("Bus routes: ", Int(h[:bus_routes_active][end])); \
+		println("Bus routes: ", round(Int, h[:bus_routes_active][end])); \
 		println("Sprawl index: ", round(h[:sprawl_index][end], digits=3))'
 
 # Install/update dependencies
@@ -104,8 +104,8 @@ clean:
 		for i in 1:20; Agents.step!(model, 1); end; \
 		h = model.metrics_history; \
 		println("Location: ", model.config.location_name); \
-		println("Population: ", Int(h[:population][end])); \
+		println("Population: ", round(Int, h[:population][end])); \
 		println("Avg commute: ", round(h[:avg_commute][end], digits=1), " min"); \
 		println("Satisfaction: ", round(h[:avg_satisfaction][end], digits=3)); \
-		println("Bus routes: ", Int(h[:bus_routes_active][end])); \
+		println("Bus routes: ", round(Int, h[:bus_routes_active][end])); \
 		println("Sprawl index: ", round(h[:sprawl_index][end], digits=3))'

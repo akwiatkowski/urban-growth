@@ -200,28 +200,88 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
 
     (isempty(origin_stops) || isempty(dest_stops)) && return nothing
 
-    # Dijkstra on transit graph from each origin, check all destinations
+    # Use precomputed transit time matrix for O(1) lookups per (origin, dest) pair.
+    # The matrix stores pure ride times between stops; we add walk access/egress here.
+    time_mat = model.transit_time_matrix
+    transfer_mat = model.transit_transfer_matrix
+
     best_time = Inf
     best_board = 0
     best_alight = 0
     best_transfers = 0
-    n = length(tg.stop_ids)
 
     for orig_idx in origin_stops
-        # Simple Dijkstra on adjacency list
+        origin_walk = get(origin_walk_km, orig_idx, cfg.walk_to_stop_km)
+        origin_walk_time = (origin_walk / cfg.walk_speed_kmh) * 60.0
+
+        for dest_idx in dest_stops
+            # O(1) matrix lookup instead of per-origin Dijkstra
+            if size(time_mat, 1) >= orig_idx && size(time_mat, 2) >= dest_idx
+                ride_time = time_mat[orig_idx, dest_idx]
+            else
+                # Matrix not yet computed or size mismatch — skip
+                continue
+            end
+            isinf(ride_time) && continue
+
+            dest_walk = get(dest_walk_km, dest_idx, cfg.walk_to_stop_km)
+            dest_walk_time = (dest_walk / cfg.walk_speed_kmh) * 60.0
+            total = origin_walk_time + ride_time + dest_walk_time
+
+            if total < best_time
+                best_time = total
+                best_board = tg.stop_ids[orig_idx]
+                best_alight = tg.stop_ids[dest_idx]
+                best_transfers = transfer_mat[orig_idx, dest_idx]
+            end
+        end
+    end
+
+    isinf(best_time) && return nothing
+
+    total_time = best_time
+
+    return (time_min=total_time, n_transfers=best_transfers,
+            board_stop_id=best_board, alight_stop_id=best_alight)
+end
+
+"""
+    precompute_transit_matrix!(model)
+
+Run Dijkstra from every transit stop to all others (77 × O(77²) = ~457K ops, <1ms)
+and store the results as dense matrices. Per-agent `transit_travel_time` then uses
+O(1) matrix lookups instead of per-call Dijkstra.
+
+Stores:
+- `model.transit_time_matrix[i,j]`: ride time from stop i to stop j (minutes, Inf if unreachable)
+- `model.transit_transfer_matrix[i,j]`: number of transfers from stop i to stop j
+"""
+function precompute_transit_matrix!(model)
+    tg = model.transit_graph
+    n = length(tg.stop_ids)
+
+    if n == 0
+        model.transit_time_matrix = Matrix{Float64}(undef, 0, 0)
+        model.transit_transfer_matrix = Matrix{Int}(undef, 0, 0)
+        return
+    end
+
+    cfg = model.config
+    time_mat = fill(Inf, n, n)
+    transfer_mat = fill(0, n, n)
+
+    # Run Dijkstra from each stop — same algorithm as transit_travel_time
+    # but without the walk access/egress (those are added per-agent)
+    for orig_idx in 1:n
         dist = fill(Inf, n)
         transfers = fill(0, n)
-        prev_route = fill(0, n)  # track which route was used to reach each stop
-        # Initialize with actual walk time from home to this origin stop
-        # walk_km / walk_speed_kmh * 60 = walk time in minutes
-        origin_walk = get(origin_walk_km, orig_idx, cfg.walk_to_stop_km)
-        dist[orig_idx] = (origin_walk / cfg.walk_speed_kmh) * 60.0
+        prev_route = fill(0, n)
+        dist[orig_idx] = 0.0  # pure ride time, no walk access
 
-        # Priority queue simulation (simple version for small graphs)
         visited = falses(n)
 
         for _ in 1:n
-            # Find unvisited node with smallest distance
+            # Find unvisited node with smallest distance (O(n) scan, n≈77 so fine)
             u = 0
             u_dist = Inf
             for v in 1:n
@@ -234,17 +294,13 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
             visited[u] = true
 
             for (v, time_min, route_id) in tg.adj[u]
-                # Count transfers: route change (non-walking)
                 new_transfers = transfers[u]
                 if route_id == 0
-                    # Walking transfer always adds a transfer
                     new_transfers += 1
                 elseif prev_route[u] != 0 && prev_route[u] != route_id
-                    # Changed routes without walking = still a transfer
                     new_transfers += 1
                 end
 
-                # Respect max_transfers limit
                 new_transfers > cfg.max_transfers && continue
 
                 new_dist = dist[u] + time_min
@@ -256,26 +312,12 @@ function transit_travel_time(model, home_zone::Tuple{Int,Int}, work_zone::Tuple{
             end
         end
 
-        # Check all destination stops — add actual walk egress time per dest stop
-        for dest_idx in dest_stops
-            dest_walk = get(dest_walk_km, dest_idx, cfg.walk_to_stop_km)
-            dest_walk_time = (dest_walk / cfg.walk_speed_kmh) * 60.0
-            total = dist[dest_idx] + dest_walk_time
-            if total < best_time
-                best_time = total
-                best_board = tg.stop_ids[orig_idx]
-                best_alight = tg.stop_ids[dest_idx]
-                best_transfers = transfers[dest_idx]
-            end
-        end
+        time_mat[orig_idx, :] = dist
+        transfer_mat[orig_idx, :] = transfers
     end
 
-    isinf(best_time) && return nothing
+    model.transit_time_matrix = time_mat
+    model.transit_transfer_matrix = transfer_mat
 
-    # Origin walk time is already included in dist[orig_idx] initialization
-    # Dest walk time is added per-stop above
-    total_time = best_time
-
-    return (time_min=total_time, n_transfers=best_transfers,
-            board_stop_id=best_board, alight_stop_id=best_alight)
+    @info "Transit matrix precomputed" stops=n reachable_pairs=count(!isinf, time_mat) - n
 end

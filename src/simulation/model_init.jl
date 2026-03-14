@@ -24,6 +24,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                             location::String="pobiedziska")
     rng = Random.MersenneTwister(seed)
 
+    # Clear SSSP cache from previous model runs (avoids stale graph data)
+    clear_sssp_cache!()
+
     if cfg === nothing
         cfg = load_config(location)
     end
@@ -66,6 +69,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :map_features => MapFeatures(),   # geographic features (water, forests, railways, etc.)
             :walking_sheds => WalkingShedMap(),  # network-based stop catchments
             :transit_graph => TransitGraph(),     # multi-route journey planning graph
+            :transit_time_matrix => Matrix{Float64}(undef, 0, 0),   # precomputed all-pairs transit times
+            :transit_transfer_matrix => Matrix{Int}(undef, 0, 0),   # precomputed transfer counts
             :road_segments => RoadSegment[],      # classified road network for rendering
             :initial_land_mixes => nothing,  # snapshot at t=0 for land use change map
             :residential_cells => Tuple{Int,Int}[],  # cached, rebuilt on transitions
@@ -74,6 +79,10 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :bus_weights => bus_weights,       # filtered weight matrix for bus routing
             :congestion => nothing,  # CongestionState, set after grid creation
             :mode_stability => 0.0,  # fraction of agents with unchanged mode this step
+            :cached_avg_peak_freq => 0.0,     # cached per-step average peak frequency
+            :cached_stop_walk_km => Dict{Tuple{Int,Int}, Float64}(),  # zone → nearest stop walk km
+            :_last_transit_result => nothing,  # cached transit_travel_time result for bus usage recording
+            :stop_lookup => Dict{Int, Vector{BusStop}}(),  # node_id → stops for O(1) lookup
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -160,6 +169,15 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
         @info "Agent counts from buildings" total_pop total_jobs residents=cfg.initial_residents businesses=cfg.initial_businesses
     end
 
+    # Compute initial agent weight when agent cap is active (Part 3C)
+    # If initial_residents exceeds max_agents, each agent represents multiple households.
+    initial_weight = 1.0
+    if cfg.max_agents > 0 && cfg.initial_residents > cfg.max_agents
+        initial_weight = cfg.initial_residents / cfg.max_agents
+        @info "Agent cap active" max_agents=cfg.max_agents original_residents=cfg.initial_residents weight=round(initial_weight, digits=2)
+        cfg.initial_residents = cfg.max_agents
+    end
+
     # Initialize land values (GPU path if available)
     if model.gpu_state !== nothing
         try
@@ -175,7 +193,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     end
 
     # Place resident agents (gravity-weighted OD)
-    place_residents!(model, cfg, rng)
+    place_residents!(model, cfg, rng; weight=initial_weight)
 
     # Place business agents
     place_businesses!(model, cfg, rng)
@@ -185,6 +203,10 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     optimize_routes!(model)
     compute_all_walking_sheds!(model)
     model.transit_graph = build_transit_graph(model)
+    precompute_transit_matrix!(model)
+
+    # Cache per-step constants (peak frequency, stop walk distances, stop lookup)
+    _rebuild_step_caches!(model)
 
     # Compute initial commute distances for all residents (graph-based, cached)
     _init_commute_distances!(model)
@@ -192,6 +214,48 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
     @info "Model initialized" residents=cfg.initial_residents businesses=cfg.initial_businesses grid_size=(grid.rows, grid.cols)
 
     return model
+end
+
+"""
+    _rebuild_step_caches!(model)
+
+Rebuild per-step caches after transit graph changes:
+- Average peak frequency (used 400K+ times/step via _average_peak_frequency)
+- Per-zone nearest stop walk distances (used per bus agent)
+- Stop lookup dict (node_id → BusStop vector, for O(1) boarding recording)
+"""
+function _rebuild_step_caches!(model)
+    # Cache average peak frequency (same for all agents within a step)
+    model.cached_avg_peak_freq = _average_peak_frequency(model)
+
+    # Cache nearest stop walk distances per zone
+    sheds = model.walking_sheds
+    walk_cache = Dict{Tuple{Int,Int}, Float64}()
+    if !isempty(sheds)
+        # For each zone that appears in any shed, find the minimum walk distance
+        for (node_id, shed_cells) in sheds
+            node_id < 0 && continue  # skip train station sheds
+            for (zone, d_km) in shed_cells
+                prev = get(walk_cache, zone, Inf)
+                d_km < prev && (walk_cache[zone] = d_km)
+            end
+        end
+    end
+    model.cached_stop_walk_km = walk_cache
+
+    # Build stop lookup: node_id → Vector{BusStop} for O(1) recording
+    stop_lookup = Dict{Int, Vector{BusStop}}()
+    for route in model.transit.routes
+        route.active || continue
+        for stop in route.stops
+            if haskey(stop_lookup, stop.node_id)
+                push!(stop_lookup[stop.node_id], stop)
+            else
+                stop_lookup[stop.node_id] = [stop]
+            end
+        end
+    end
+    model.stop_lookup = stop_lookup
 end
 
 """
@@ -219,7 +283,7 @@ Place initial residents using a gravity model for work zone assignment:
 This produces realistic OD patterns where residents commute to nearby
 employment centers rather than random zones.
 """
-function place_residents!(model, cfg::SimConfig, rng)
+function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
     grid = model.zone_grid
 
     # Collect residential zones with placement weights
@@ -250,7 +314,8 @@ function place_residents!(model, cfg::SimConfig, rng)
                 commute_time = 30.0,
                 years_at_location = rand(rng, 0:10),
                 cached_commute_km = 0.0,
-                prev_commute_mode = :none
+                prev_commute_mode = :none,
+                weight = weight
             )
         end
         return
@@ -297,10 +362,11 @@ function place_residents!(model, cfg::SimConfig, rng)
             commute_time = 30.0,
             years_at_location = rand(rng, 0:10),
             cached_commute_km = 0.0,  # computed after placement
-            prev_commute_mode = :none
+            prev_commute_mode = :none,
+            weight = weight
         )
 
-        grid.parcels[home...].population += 1
+        grid.parcels[home...].population += round(Int, weight)
     end
 end
 

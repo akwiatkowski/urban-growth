@@ -20,15 +20,16 @@ function collect_metrics!(model)
     history = model.metrics_history
     cfg = model.config
 
-    # Population, mode split, and energy: single pass over all residents
-    pop = 0
+    # Population, mode split, and energy: single pass over all residents.
+    # All counters use agent.weight for correct aggregate totals when agent cap is active.
+    pop = 0.0
     total_commute = 0.0
     total_sat = 0.0
-    mode_car = 0
-    mode_bus = 0
-    mode_walk = 0
-    mode_cycle = 0
-    mode_train = 0
+    mode_car = 0.0
+    mode_bus = 0.0
+    mode_walk = 0.0
+    mode_cycle = 0.0
+    mode_train = 0.0
 
     # Energy accumulators (kWh per step)
     energy_walk = 0.0
@@ -39,24 +40,25 @@ function collect_metrics!(model)
 
     for a in allagents(model)
         a isa Resident || continue
-        pop += 1
-        total_commute += a.commute_time
-        total_sat += a.satisfaction
+        w = a.weight
+        pop += w
+        total_commute += a.commute_time * w
+        total_sat += a.satisfaction * w
 
         # Round-trip commute distance (local, from graph shortest path)
         d_round = a.cached_commute_km * 2.0
 
         if a.commute_mode == :car
-            mode_car += 1
-            energy_car += d_round * cfg.energy_car
+            mode_car += w
+            energy_car += d_round * cfg.energy_car * w
         elseif a.commute_mode == :bus
-            mode_bus += 1
-            energy_bus += d_round * cfg.energy_bus
+            mode_bus += w
+            energy_bus += d_round * cfg.energy_bus * w
         elseif a.commute_mode == :cycle
-            mode_cycle += 1
-            energy_cycle += d_round * cfg.energy_cycle
+            mode_cycle += w
+            energy_cycle += d_round * cfg.energy_cycle * w
         elseif a.commute_mode == :train
-            mode_train += 1
+            mode_train += w
             # Train distance: use shortest external city car_time_min × 40 km/h
             # (cached_commute_km is local grid distance, not the actual train trip)
             train_km = 20.0  # default fallback
@@ -64,10 +66,10 @@ function collect_metrics!(model)
                 city.train_time_min === nothing && continue
                 train_km = min(train_km, city.car_time_min * 40.0 / 60.0)
             end
-            energy_train += (train_km * 2.0) * cfg.energy_train
+            energy_train += (train_km * 2.0) * cfg.energy_train * w
         else  # :walk
-            mode_walk += 1
-            energy_walk += d_round * cfg.energy_walk
+            mode_walk += w
+            energy_walk += d_round * cfg.energy_walk * w
         end
     end
 

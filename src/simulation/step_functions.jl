@@ -157,72 +157,112 @@ function urban_model_step!(model)
 
     if is_optim_step && (is_bootstrap || is_stable)
         t = _t0()
-        optimize_routes!(model)
+        routes_changed = optimize_routes!(model)
         timings[:route_optim] = _dt(t)
 
-        t = _t0()
-        # Recompute walking sheds after route changes (stop locations may differ)
-        compute_all_walking_sheds!(model)
-        timings[:walking_sheds] = _dt(t)
+        if routes_changed
+            t = _t0()
+            # Recompute walking sheds after route changes (stop locations may differ)
+            compute_all_walking_sheds!(model)
+            timings[:walking_sheds] = _dt(t)
 
-        t = _t0()
-        # Rebuild transit graph for transfer-based journey planning
-        model.transit_graph = build_transit_graph(model)
-        timings[:transit_graph] = _dt(t)
+            t = _t0()
+            # Rebuild transit graph for transfer-based journey planning
+            model.transit_graph = build_transit_graph(model)
+            precompute_transit_matrix!(model)
+            timings[:transit_graph] = _dt(t)
 
-        # ── Re-evaluate agents on new routes ──────────────────────────
-        # Reset counters (they reflect OLD routes from agent steps)
-        # then re-run mode choice so boarding data reflects NEW routes
-        t = _t0()
-        for route in model.transit.routes
-            for stop in route.stops
-                stop.daily_boardings = 0.0
-                stop.daily_alightings = 0.0
+            # Rebuild step caches after route changes
+            _rebuild_step_caches!(model)
+
+            # ── Re-evaluate agents on new routes ──────────────────────────
+            # Reset counters (they reflect OLD routes from agent steps)
+            # then re-run mode choice so boarding data reflects NEW routes
+            t = _t0()
+            for route in model.transit.routes
+                for stop in route.stops
+                    stop.daily_boardings = 0.0
+                    stop.daily_alightings = 0.0
+                end
             end
+            for agent in allagents(model)
+                agent isa Resident || continue
+                choose_commute_mode!(model, agent)
+                agent.commute_time = compute_commute_time(model, agent)
+                agent.satisfaction = compute_satisfaction(model, agent)
+            end
+            timings[:reevaluation] = _dt(t)
+            did_reevaluate = true
+        else
+            @info "Routes unchanged, skipping re-evaluation"
         end
-        for agent in allagents(model)
-            agent isa Resident || continue
-            choose_commute_mode!(model, agent)
-            agent.commute_time = compute_commute_time(model, agent)
-            agent.satisfaction = compute_satisfaction(model, agent)
-        end
-        timings[:reevaluation] = _dt(t)
-        did_reevaluate = true
     elseif is_optim_step && !is_stable
         @info "Skipped route optimization (mode stability too low)" mode_stability=round(mode_stability, digits=3) threshold=cfg.mode_stability_threshold
     end
 
-    # Population growth: add a few new residents per step
+    # Population growth: add new residents per step, or increase weights if at cap.
     # Default ~0.5% per quarter ≈ 2% annual for peri-urban area near Poznań
     # (GUS data: gmina Pobiedziska grew ~2%/year 2010-2020)
     t = _t0()
-    growth_per_step = max(1, round(Int, nagents(model) * cfg.growth_rate_per_step))
     rng = abmrng(model)
 
-    # Use cached cell lists instead of scanning all 40k cells each iteration
-    residential = model.residential_cells
-    work_zones = model.work_cells
+    # Count current residents
+    n_residents = 0
+    for a in allagents(model)
+        a isa Resident && (n_residents += 1)
+    end
 
-    for _ in 1:growth_per_step
-        isempty(residential) && continue
+    if cfg.max_agents > 0 && n_residents >= cfg.max_agents
+        # At agent cap: increase weights instead of spawning new agents.
+        # Each agent absorbs growth proportionally — total weighted population still grows.
+        growth_factor = 1.0 + cfg.growth_rate_per_step
+        pop_added = 0.0
+        for agent in allagents(model)
+            agent isa Resident || continue
+            old_w = agent.weight
+            agent.weight *= growth_factor
+            # Distribute grid population growth to residential cells
+            delta_pop = round(Int, agent.weight - old_w)
+            if delta_pop > 0
+                grid.parcels[agent.home_zone...].population += delta_pop
+                pop_added += delta_pop
+            end
+        end
+    else
+        # Normal spawning path
+        growth_per_step = max(1, round(Int, n_residents * cfg.growth_rate_per_step))
 
-        home = residential[rand(rng, 1:length(residential))]
-        work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
+        # Use cached cell lists instead of scanning all 40k cells each iteration
+        residential = model.residential_cells
+        work_zones = model.work_cells
 
-        pos = random_position(model)
-        agent = add_agent!(pos, Resident, model;
-            income = 2500.0 + 5000.0 * rand(rng),
-            home_zone = home,
-            work_zone = work,
-            satisfaction = 0.5,
-            commute_mode = :car,
-            commute_time = 30.0,
-            years_at_location = 0,
-            cached_commute_km = 0.0,
-            prev_commute_mode = :none
-        )
-        compute_commute_distance!(model, agent)
-        grid.parcels[home...].population += 1
+        # If at cap, limit spawning to remaining slots
+        if cfg.max_agents > 0
+            growth_per_step = min(growth_per_step, cfg.max_agents - n_residents)
+        end
+
+        for _ in 1:growth_per_step
+            isempty(residential) && continue
+
+            home = residential[rand(rng, 1:length(residential))]
+            work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
+
+            pos = random_position(model)
+            agent = add_agent!(pos, Resident, model;
+                income = 2500.0 + 5000.0 * rand(rng),
+                home_zone = home,
+                work_zone = work,
+                satisfaction = 0.5,
+                commute_mode = :car,
+                commute_time = 30.0,
+                years_at_location = 0,
+                cached_commute_km = 0.0,
+                prev_commute_mode = :none,
+                weight = 1.0
+            )
+            compute_commute_distance!(model, agent)
+            grid.parcels[home...].population += 1
+        end
     end
     timings[:growth] = _dt(t)
 
@@ -251,13 +291,13 @@ New agents (prev_commute_mode == :none) are excluded from the count.
 Returns 1.0 if no trackable agents exist (allows optimization to proceed).
 """
 function _compute_mode_stability(model)
-    total = 0
-    stable = 0
+    total = 0.0
+    stable = 0.0
     for agent in allagents(model)
         agent isa Resident || continue
         agent.prev_commute_mode == :none && continue  # skip new agents
-        total += 1
-        agent.commute_mode == agent.prev_commute_mode && (stable += 1)
+        total += agent.weight
+        agent.commute_mode == agent.prev_commute_mode && (stable += agent.weight)
     end
-    return total > 0 ? stable / total : 1.0
+    return total > 0.0 ? stable / total : 1.0
 end

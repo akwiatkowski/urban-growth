@@ -65,11 +65,16 @@ frames_mode = get(ENV, "FRAMES", "") != ""
 frame_res = lowercase(get(ENV, "RES", "1080"))
 frame_size = frame_res == "4k" ? 3840 : parse(Int, frame_res)
 
-@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget frames=frames_mode resolution=frame_size
+max_agents = parse(Int, get(ENV, "MAX_AGENTS", "0"))
+
+@info "Headless export" location=location steps=steps seed=seed bus_budget=bus_budget frames=frames_mode resolution=frame_size max_agents=max_agents
 
 # Initialize model
 cfg = load_config(location)
 cfg.bus_budget = bus_budget
+if max_agents > 0
+    cfg.max_agents = max_agents
+end
 
 # Frame mode: accelerate growth 5× (0.05/step) and time display 10×
 # so each step ≈ 2.5 years visually — makes animation dynamics clearly visible.
@@ -133,7 +138,7 @@ for i in 1:steps
     timings_now[:agents] = agent_ms
 
     push!(step_times, dt_ms)
-    pop = Int(model.metrics_history[:population][end])
+    pop = round(Int, model.metrics_history[:population][end])
     sat = round(model.metrics_history[:avg_satisfaction][end], digits=3)
     is_optim = (i % model.config.bus_reoptimize_interval == 0) ? " [route optimization]" : ""
 

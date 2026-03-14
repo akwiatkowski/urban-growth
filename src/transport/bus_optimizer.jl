@@ -58,12 +58,21 @@ routes with >50% Jaccard similarity can't both be active.
 Cycle 2+ (incremental): One small modification per cycle to one route,
 evaluated after 2 cycles. MILP only optimizes frequencies.
 """
-function optimize_routes!(model)
+function optimize_routes!(model)::Bool
     cfg = model.config
     transit = model.transit
 
     # Recompute budget from dynamic formula before optimization
     compute_dynamic_budget!(model)
+
+    # Snapshot route structure before optimization to detect changes
+    old_route_hashes = UInt64[]
+    for r in transit.routes
+        r.active || continue
+        # Hash route by stop node IDs — detects additions, removals, reorderings
+        push!(old_route_hashes, hash(Tuple(s.node_id for s in r.stops)))
+    end
+    old_n_active = length(old_route_hashes)
 
     # Capture observed ridership for all routes
     for route in transit.routes
@@ -91,9 +100,23 @@ function optimize_routes!(model)
 
     update_transit_scores!(model)
 
+    # Detect if routes actually changed (structure, not just frequencies)
+    new_route_hashes = UInt64[]
+    for r in transit.routes
+        r.active || continue
+        push!(new_route_hashes, hash(Tuple(s.node_id for s in r.stops)))
+    end
+    routes_changed = sort(new_route_hashes) != sort(old_route_hashes)
+
     n_active = count(r -> r.active, transit.routes)
     total_obs = sum(r.observed_ridership for r in transit.routes if r.active; init=0.0)
-    @info "Route optimization complete" cycle=transit.optimization_count active=n_active total_observed_ridership=round(total_obs, digits=0)
+    @info "Route optimization complete" cycle=transit.optimization_count active=n_active total_observed_ridership=round(total_obs, digits=0) routes_changed=routes_changed
+
+    # Clear SSSP cache after route optimization (graph weights unchanged but
+    # we want fresh state for next optimization cycle)
+    clear_sssp_cache!()
+
+    return routes_changed
 end
 
 # ══════════════════════════════════════════════════════════════════════════════

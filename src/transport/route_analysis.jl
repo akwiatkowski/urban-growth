@@ -263,19 +263,19 @@ function compute_stop_metrics(model, stop::BusStop)
         end
     end
 
-    # Satisfaction: average across residents in the walking shed
+    # Satisfaction: weighted average across residents in the walking shed
     total_sat = 0.0
-    n_residents = 0
+    n_residents = 0.0
     for agent in allagents(model)
         agent isa Resident || continue
         if haskey(shed_cells, agent.home_zone)
-            total_sat += agent.satisfaction
-            n_residents += 1
+            total_sat += agent.satisfaction * agent.weight
+            n_residents += agent.weight
         end
     end
 
     avg_value = n_cells > 0 ? total_value / n_cells : 0.0
-    avg_sat = n_residents > 0 ? total_sat / n_residents : 0.0
+    avg_sat = n_residents > 0.0 ? total_sat / n_residents : 0.0
 
     # Routes serving this stop
     routes_served = Tuple{Int, Float64}[]

@@ -62,22 +62,24 @@ function choose_commute_mode!(model, agent::Resident)
     gc_bus = Inf
     # Try transit graph first (supports transfers)
     tg = model.transit_graph
+    transit_result = nothing  # cache for _record_bus_usage!
     if !isempty(tg.stop_ids)
-        result = transit_travel_time(model, agent.home_zone, agent.work_zone)
-        if result !== nothing
+        transit_result = transit_travel_time(model, agent.home_zone, agent.work_zone)
+        if transit_result !== nothing
             # Transit graph gives total time including walk access + transfers.
             # Transfer penalty is already included in transit graph edge weights
             # (added per walking transfer edge in build_transit_graph).
-            bus_time = result.time_min
+            bus_time = transit_result.time_min
             # Add wait time for first boarding (half-headway at peak)
-            avg_peak = _average_peak_frequency(model)
+            # Uses cached per-step value instead of recomputing for each agent
+            avg_peak = model.cached_avg_peak_freq
             wait_time = avg_peak > 0.0 ? (60.0 / avg_peak) / 2.0 : 15.0
             bus_time += wait_time
             gc_bus = vot * ivt_m * bus_time + cfg.bus_cost_per_trip
         end
     elseif home.transit_score > 0.2 && work.transit_score > 0.2
         # Fallback: simple estimate when transit graph not yet built
-        bus_time = _compute_bus_time(d_km, _average_peak_frequency(model), cfg)
+        bus_time = _compute_bus_time(d_km, model.cached_avg_peak_freq, cfg)
         gc_bus = vot * ivt_m * bus_time + cfg.bus_cost_per_trip
     end
 
@@ -121,39 +123,39 @@ function choose_commute_mode!(model, agent::Resident)
 
     agent.commute_mode = best_mode
 
-    # Record bus boarding/alighting for stop-level tracking
+    # Record bus boarding/alighting for stop-level tracking.
+    # Pass cached transit result to avoid a second transit_travel_time call.
     if best_mode == :bus
-        _record_bus_usage!(model, agent)
+        _record_bus_usage!(model, agent, transit_result)
     end
 end
 
 """
-    _record_bus_usage!(model, agent::Resident)
+    _record_bus_usage!(model, agent::Resident, result)
 
 Increment boarding/alighting counters on the transit stops used by this agent.
-Uses transit_travel_time result to identify which stops were used.
+Uses the cached transit_travel_time result from choose_commute_mode! (no second Dijkstra).
+Uses stop_lookup Dict for O(1) stop finding instead of scanning all routes.
+Increments by agent.weight for correct weighted population tracking.
 """
-function _record_bus_usage!(model, agent::Resident)
-    tg = model.transit_graph
-    isempty(tg.stop_ids) && return
-
-    result = transit_travel_time(model, agent.home_zone, agent.work_zone)
+function _record_bus_usage!(model, agent::Resident, result)
     result === nothing && return
 
-    # Find and increment boarding stop
-    for route in model.transit.routes
-        route.active || continue
-        for stop in route.stops
-            if stop.node_id == result.board_stop_id
-                stop.daily_boardings += 1.0
-                break
-            end
+    w = agent.weight
+    lookup = model.stop_lookup
+
+    # O(1) lookup instead of scanning all routes
+    board_stops = get(lookup, result.board_stop_id, nothing)
+    if board_stops !== nothing
+        for stop in board_stops
+            stop.daily_boardings += w
         end
-        for stop in route.stops
-            if stop.node_id == result.alight_stop_id
-                stop.daily_alightings += 1.0
-                break
-            end
+    end
+
+    alight_stops = get(lookup, result.alight_stop_id, nothing)
+    if alight_stops !== nothing
+        for stop in alight_stops
+            stop.daily_alightings += w
         end
     end
 end

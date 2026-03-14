@@ -93,14 +93,14 @@ function update_congestion!(cong::CongestionState, model)
     # Reset volumes
     fill!(cong.ring_volume, 0.0)
 
-    # Count car drivers per ring (based on home zone)
+    # Count car drivers per ring (based on home zone, weighted by agent.weight)
     for agent in allagents(model)
         agent isa Resident || continue
         agent.commute_mode == :car || continue
 
         home = grid.parcels[agent.home_zone...]
         ring = _ring_index(home.distance_to_center_km, boundaries)
-        cong.ring_volume[ring] += 1.0
+        cong.ring_volume[ring] += agent.weight
     end
 
     # BPR volume-delay: multiplier = 1 + α × (V/C)^β

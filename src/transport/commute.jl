@@ -44,7 +44,7 @@ function compute_od_matrix(model)
 
         push!(rows_idx, origin)
         push!(cols_idx, dest)
-        push!(vals, 1)
+        push!(vals, round(Int, agent.weight))
     end
 
     if isempty(rows_idx)

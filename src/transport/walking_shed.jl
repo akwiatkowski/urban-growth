@@ -90,14 +90,25 @@ function compute_all_walking_sheds!(model)
     walk_graph = model.osm_graph_walk
     spatial_idx = model.spatial_index
 
-    # Bus stops: 500m (0.5 km) walking distance
+    # Bus stops: 500m (0.5 km) walking distance — threaded across stops.
+    # Each stop's Dijkstra is independent; with M4 Pro (14 cores) → ~6× speedup.
     # TCRP Report 165: bus stop catchment ~400-500m
-    for stop in all_unique_stops(model.transit)
-        sheds[stop.node_id] = compute_walk_shed(
-            walk_graph, stop.lat, stop.lon, 0.5, grid, spatial_idx)
+    stops_vec = all_unique_stops(model.transit)
+    n_stops = length(stops_vec)
+
+    if n_stops > 0
+        shed_results = Vector{Pair{Int, Dict{Tuple{Int,Int}, Float64}}}(undef, n_stops)
+        Threads.@threads for i in 1:n_stops
+            stop = stops_vec[i]
+            shed_results[i] = stop.node_id => compute_walk_shed(
+                walk_graph, stop.lat, stop.lon, 0.5, grid, spatial_idx)
+        end
+        for pair in shed_results
+            sheds[pair.first] = pair.second
+        end
     end
 
-    # Train stations: 1000m (1.0 km) walking distance
+    # Train stations: 1000m (1.0 km) walking distance (few stations, not worth threading)
     # TCRP Report 165: rail station catchment ~800-1000m
     for pf in model.map_features.points
         pf.feature_type == :train_station || continue

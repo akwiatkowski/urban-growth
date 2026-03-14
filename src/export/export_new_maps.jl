@@ -29,7 +29,7 @@ function export_transit_comparison_map(model, output_dir)
 
     # Build per-cell average time ratio from agents
     # cell_key → (sum_of_ratios, count)
-    cell_ratios = Dict{Tuple{Int,Int}, Tuple{Float64, Int}}()
+    cell_ratios = Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}()
     for agent in allagents(model)
         agent isa Resident || continue
         hz = agent.home_zone
@@ -56,8 +56,9 @@ function export_transit_comparison_map(model, output_dir)
             ratio = agent_time / car_time
         end
 
-        prev = get(cell_ratios, hz, (0.0, 0))
-        cell_ratios[hz] = (prev[1] + ratio, prev[2] + 1)
+        w = agent.weight
+        prev = get(cell_ratios, hz, (0.0, 0.0))
+        cell_ratios[hz] = (prev[1] + ratio * w, prev[2] + w)
     end
 
     # Build ratio matrix directly from aggregated agent data
@@ -133,22 +134,22 @@ function export_commute_flow_map(model, output_dir)
     end
     image!(ax, lons[1]..lons[end], lats[1]..lats[end], faint_colors)
 
-    # Group agents by (home_zone, work_zone) pairs
-    flows = Dict{Tuple{Tuple{Int,Int}, Tuple{Int,Int}}, Int}()
+    # Group agents by (home_zone, work_zone) pairs (weighted)
+    flows = Dict{Tuple{Tuple{Int,Int}, Tuple{Int,Int}}, Float64}()
     for agent in allagents(model)
         agent isa Resident || continue
         hz = agent.home_zone
         wz = agent.work_zone
         hz == wz && continue  # skip same-zone commutes
         key = (hz, wz)
-        flows[key] = get(flows, key, 0) + 1
+        flows[key] = get(flows, key, 0.0) + agent.weight
     end
 
     isempty(flows) && (return joinpath(output_dir, "commute_flow_map.png"))
 
     # Keep top 50 flows (or flows > 5% of max) to avoid clutter
     max_flow = maximum(values(flows))
-    threshold = max(1, round(Int, max_flow * 0.05))
+    threshold = max(1.0, max_flow * 0.05)
     significant_flows = sort(collect(flows), by = kv -> -kv[2])
     significant_flows = significant_flows[1:min(50, length(significant_flows))]
     significant_flows = filter(kv -> kv[2] >= threshold, significant_flows)
@@ -275,9 +276,9 @@ function export_energy_intensity_map(model, output_dir)
     fig, ax = _data_map_figure(grid,
         "Transport Energy Intensity — $(cfg.location_name)")
 
-    # Accumulate per-cell energy from agents
+    # Accumulate per-cell energy from agents (weighted)
     cell_energy = Dict{Tuple{Int,Int}, Float64}()
-    cell_count = Dict{Tuple{Int,Int}, Int}()
+    cell_count = Dict{Tuple{Int,Int}, Float64}()
 
     energy_rates = Dict{Symbol, Float64}(
         :car => cfg.energy_car,
@@ -290,10 +291,11 @@ function export_energy_intensity_map(model, output_dir)
     for agent in allagents(model)
         agent isa Resident || continue
         hz = agent.home_zone
+        w = agent.weight
         rate = get(energy_rates, agent.commute_mode, cfg.energy_car)
-        energy = agent.cached_commute_km * 2.0 * rate  # round trip kWh
+        energy = agent.cached_commute_km * 2.0 * rate * w  # round trip kWh × weight
         cell_energy[hz] = get(cell_energy, hz, 0.0) + energy
-        cell_count[hz] = get(cell_count, hz, 0) + 1
+        cell_count[hz] = get(cell_count, hz, 0.0) + w
     end
 
     # Build per-capita energy matrix
@@ -366,15 +368,16 @@ function export_satisfaction_map(model, output_dir)
     fig, ax = _data_map_figure(grid,
         "Resident Satisfaction — $(model.config.location_name)")
 
-    # Accumulate per-cell satisfaction from agents
+    # Accumulate per-cell satisfaction from agents (weighted)
     cell_sat_sum = Dict{Tuple{Int,Int}, Float64}()
-    cell_sat_count = Dict{Tuple{Int,Int}, Int}()
+    cell_sat_count = Dict{Tuple{Int,Int}, Float64}()
 
     for agent in allagents(model)
         agent isa Resident || continue
         hz = agent.home_zone
-        cell_sat_sum[hz] = get(cell_sat_sum, hz, 0.0) + agent.satisfaction
-        cell_sat_count[hz] = get(cell_sat_count, hz, 0) + 1
+        w = agent.weight
+        cell_sat_sum[hz] = get(cell_sat_sum, hz, 0.0) + agent.satisfaction * w
+        cell_sat_count[hz] = get(cell_sat_count, hz, 0.0) + w
     end
 
     # Build average satisfaction matrix

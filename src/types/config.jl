@@ -190,6 +190,12 @@ Base.@kwdef mutable struct SimConfig
     # to make simulation dynamics visible while keeping growth realistic.
     growth_rate_per_step::Float64 = 0.01
 
+    # Agent cap: when > 0, limits the number of Resident agents in the simulation.
+    # Excess population is represented via agent weights (each agent represents
+    # multiple households). Dramatically reduces compute cost while preserving
+    # aggregate behavior. Set via MAX_AGENTS env var.
+    max_agents::Int = 0
+
     # External employment centers (populated from YAML external_cities section)
     external_cities::Vector{ExternalCity} = ExternalCity[]
 

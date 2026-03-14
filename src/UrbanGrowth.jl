@@ -63,7 +63,7 @@ export pure_mix, fraction, dominant_use, has_use
 export Resident, Business
 export BusStop, BusRoute, TransitSystem, daily_trips
 export WalkingShedMap, compute_all_walking_sheds!
-export TransitGraph, build_transit_graph, transit_travel_time
+export TransitGraph, build_transit_graph, transit_travel_time, precompute_transit_matrix!
 export PlaceLabel, GeoPolygon, GeoLine, PointFeature, MapFeatures
 export download_map_features
 export RoadSegment, parse_road_segments

@@ -15,6 +15,7 @@ using Agents
     years_at_location::Int       # Inertia factor — moving has cost
     cached_commute_km::Float64   # Graph shortest-path distance, recomputed on relocation
     prev_commute_mode::Symbol    # Previous step's mode, for stability tracking (:none = new agent)
+    weight::Float64              # Population weight — 1.0 normally, >1.0 when agent cap active
 end
 
 @agent struct Business(OSMAgent)
