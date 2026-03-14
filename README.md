@@ -11,7 +11,9 @@ Each simulation step represents one quarter (3 months). Over 80 steps (20 years)
 - **Population dynamics** — residents arrive, relocate based on satisfaction, and choose homes via a gravity model weighted by jobs, distance, and amenities.
 - **Land use transitions** — farmland and vacant land convert to residential/commercial under development pressure (population density, road access, land value). Declining areas can revert to vacancy.
 - **Five transport modes** — walking, cycling (e-bike), bus, regional train, and car. Agents choose the mode with the lowest *generalized cost* (time x value-of-time + monetary cost), calibrated from Polish transport economics data.
-- **Bus route optimization** — a MILP optimizer (JuMP + HiGHS) selects which routes to activate and sets peak/off-peak frequencies under an annual budget constraint. Three route types: radial, loop, and feeder (connecting train stations to nearby settlements).
+- **Bus route optimization** — a two-phase MILP optimizer (JuMP + HiGHS): bootstrap selects the best non-overlapping route set, then incremental evolution makes small mutations (add/move/remove stops, extend routes) evaluated against system-wide ridership. Peak/off-peak frequencies optimized under budget constraint. Three route types: radial, loop, and feeder.
+- **Dynamic transit budget** — optional formula: `budget = base + per_capita x population + per_passenger x daily_ridership`, scaling investment with town growth.
+- **Mode stability gate** — route optimization only proceeds when agent mode choices have settled (>60% stable), preventing route thrashing. Post-optimization re-evaluation immediately updates boarding data.
 - **Inter-city commuting** — residents near train stations can commute to external employment centers (e.g., Pobiedziska residents working in Poznan), with train times from real PKP/Koleje Wielkopolskie timetables.
 - **Energy accounting** — per-mode energy intensity (kWh/passenger-km) from published sources, aggregated into total transport energy and per-capita intensity.
 - **Congestion feedback** — BPR volume-delay functions on ring-based road capacity, so car commute times increase as traffic grows.
@@ -25,8 +27,10 @@ Each simulation step represents one quarter (3 months). Over 80 steps (20 years)
 - **Headless export** — CairoMakie pipeline producing SVG+PNG maps, trend charts, a structured JSON data dump, and a Markdown/PDF report with tables and references to charts.
 - **Network-based walking sheds** — Dijkstra isochrones on the pedestrian graph replace Euclidean circles for bus stop catchment, giving realistic coverage in areas with barriers (rivers, railways).
 - **Transfer modeling** — transit graph enables multi-route journeys with one transfer, making bus competitive for longer trips.
-- **Budget sensitivity** — sweep across budget levels to find the Pareto-optimal transit investment.
+- **Budget sensitivity** — sweep across budget levels to find the Pareto-optimal transit investment, with optional enhanced mode zooming around the knee point.
+- **Car-free analysis** — two-stage exploration: broad sweep of 6 policy levers (budget, parking cost, car cost, bus fare, cycling preference, frequency cap), then deep runs with named policy packages (Moderate Green, Aggressive Green, Utopia). Outputs tornado diagrams, time-series, 2D heatmaps, and energy comparisons.
 - **Policy comparison** — run two scenarios side-by-side (e.g., low vs high transit budget) and compare trajectories.
+- **Animation export** — per-step PNG frames stitched into MP4 video showing population and transport evolution.
 
 ## Available Locations
 
@@ -80,7 +84,19 @@ make compare
 # Budget sensitivity sweep (Pareto frontier)
 make sweep
 
-# Run tests (~56k assertions)
+# Enhanced budget sweep (zoom around knee + stability panel)
+make budget-analysis
+
+# Car-free society analysis (6-parameter sweep + policy packages)
+make carfree-analysis
+
+# Animation export (per-step frames → MP4)
+LOCATION=pobiedziska make pobiedziska-frames
+
+# Dynamic budget mode (formula: base + per_capita × pop + per_passenger × ridership)
+BUS_BUDGET_BASE=80000 BUS_BUDGET_PER_CAPITA=15 make export
+
+# Run tests (~60k assertions)
 make test
 
 # Format code (JuliaFormatter)
@@ -148,7 +164,8 @@ urban-growth/
 │   ├── run_simulation.jl      # Interactive GLMakie dashboard
 │   ├── run_export.jl          # Headless CairoMakie export pipeline
 │   ├── run_policy_compare.jl  # Side-by-side budget comparison
-│   ├── run_budget_sweep.jl    # Budget sensitivity analysis
+│   ├── run_budget_sweep.jl    # Budget sensitivity analysis (with ENHANCED mode)
+│   ├── run_carfree_analysis.jl# Car-free society analysis (2-stage sweep)
 │   └── run_jet.jl             # JET.jl static analysis
 ├── src/
 │   ├── UrbanGrowth.jl         # Module definition and exports
@@ -180,13 +197,13 @@ urban-growth/
 │   │   ├── commute.jl         #   OD matrix from commute patterns
 │   │   ├── walking_shed.jl    #   Network-based stop catchments (Dijkstra)
 │   │   ├── bus_heuristic.jl   #   Candidate route generation (loop/feeder/radial)
-│   │   ├── bus_optimizer.jl   #   MILP route selection + frequency optimization
+│   │   ├── bus_optimizer.jl   #   Two-phase MILP optimizer + dynamic budget
 │   │   ├── route_analysis.jl  #   Segment sharing, offsets, stop metrics
 │   │   └── transit_graph.jl   #   Multi-route journey planning with transfers
 │   ├── simulation/            # Simulation core
 │   │   ├── model_init.jl      #   Full initialization pipeline
 │   │   ├── step_functions.jl  #   Per-step agent and model updates
-│   │   └── collectors.jl      #   Metrics collection (26 tracked quantities)
+│   │   └── collectors.jl      #   Metrics collection (28 tracked quantities)
 │   ├── visualization/         # GLMakie interactive rendering
 │   │   ├── dashboard.jl       #   Main dashboard layout
 │   │   ├── map_view.jl        #   OSM base map
@@ -204,10 +221,11 @@ urban-growth/
 │       ├── export_data.jl     #   JSON dump
 │       ├── export_report.jl   #   Markdown + PDF report
 │       ├── export_schematic.jl#   Transit network schematic
+│       ├── export_frame.jl    #   Per-step animation frames
 │       ├── base_layer.jl      #   Shared map base layer
 │       └── raster_utils.jl    #   Gaussian smoothing utilities
 ├── test/
-│   └── runtests.jl            # ~56,000 assertions
+│   └── runtests.jl            # ~60,000 assertions
 ├── .JuliaFormatter.toml       # Code formatting config
 ├── Makefile
 └── Project.toml
