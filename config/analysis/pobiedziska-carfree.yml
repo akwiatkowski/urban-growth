@@ -1,4 +1,5 @@
-# Car-free society analysis for Pobiedziska (replaces: make carfree-analysis)
+# Car-free society analysis for Pobiedziska
+task: carfree
 location: pobiedziska
 seed: 42
 stage1_steps: 20

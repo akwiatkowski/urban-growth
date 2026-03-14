@@ -1,4 +1,5 @@
-# Baseline export for Strzelno (replaces: LOCATION=strzelno make export)
+# Baseline export for Strzelno
+task: export
 location: strzelno
 total_steps: 80
 seed: 42

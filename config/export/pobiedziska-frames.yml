@@ -1,4 +1,5 @@
-# Animation frames for Pobiedziska (replaces: make pobiedziska-frames)
+# Animation frames for Pobiedziska
+task: export
 location: pobiedziska
 total_steps: 80
 seed: 42

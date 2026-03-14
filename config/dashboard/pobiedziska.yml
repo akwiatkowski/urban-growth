@@ -1,2 +1,3 @@
-# Interactive dashboard for Pobiedziska (replaces: make run)
+# Interactive dashboard for Pobiedziska
+task: dashboard
 location: pobiedziska
