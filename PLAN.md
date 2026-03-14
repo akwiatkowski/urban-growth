@@ -3,7 +3,27 @@
 
 # Urban Growth ABM v2 — Active Plan
 
-## Phase 16: Settlement Model & Growth-Transport Decoupling
+## Unified Runner (Completed)
+
+5 scripts consolidated into `scripts/run.jl` → dispatches to `scripts/tasks/{export,sweep,carfree,dashboard,compare}.jl`.
+Task determined by `task` field in scenario YAML or inferred from config directory name.
+All config YAMLs updated with `task` field. Makefile simplified to single `run` target.
+
+## Phase 16: Settlement Model & Growth-Transport Decoupling (Completed: 16A-16E, 16G-16H)
+
+### Implemented
+- **16A**: SimConfig fields (capacity, settlement weights, transport_mode, density comfort)
+- **16B**: `src/world/settlement.jl` — pure settlement functions (capacity, eligibility, weights)
+- **16C**: Step integration — settlement caching, weighted growth, transport gating
+- **16D**: Capacity on new land transitions
+- **16E**: Model init — capacity initialization, capacity-aware placement, model properties
+- **16G**: Unit tests (compute_cell_capacity, settlement_weights, park-density, capacity growth, school distance, config defaults, Symbol conversion, eligible cells, integration)
+- **16H**: Metrics (capacity_utilization, eligible_cells)
+- **apply_overrides! fix**: Symbol conversion (`convert(Symbol, "growth")` → `Symbol(value)`)
+
+### Deferred
+- **16F**: Growth-only task type (`transport_mode: growth` scenario YAML + export_growth_frame.jl)
+- **16I**: README updates
 
 ## Context
 
@@ -946,59 +966,203 @@ A1 (config fields)
 
 ## Phase 17: GPU Grid Expansion + CPU Threading for Graph Ops
 
-**Goal**: Maximize compute throughput — expand Metal kernels for all grid-parallel work, add multi-threaded Dijkstra for graph-heavy operations.
+**Goal**: Maximize compute throughput — expand Metal kernels for grid-parallel work, add multi-threaded graph ops where beneficial.
 
-### 17A: Expand Metal for Grid Ops
+**Revised after code analysis (2026-03-14):**
+- B1 (walking sheds): already threaded — verify `JULIA_NUM_THREADS` is set
+- B2 (transit matrix): dropped — n=77 stops, <1ms total, threading overhead exceeds benefit
+- A3 (congestion): dropped — ~1000 agents × 4 rings, ~20ms, not worth GPU complexity
+- A2 (land transitions): moved from GPU → CPU threading — heavy branching kills GPU occupancy
 
-Current timings (CPU, M4 Pro, ~200×200 grid = 40k cells):
+### 17A: GPU Neighborhood Stats Kernel
 
-| Operation | Current CPU time | GPU prediction | Basis |
-|-----------|-----------------|----------------|-------|
-| Neighborhood stats (radius-4/6 stencil) | 50-100ms | **10-20ms** (3-5× speedup) | Same stencil pattern as land economics kernel which achieves ~3× on Metal. 40k cells × 81-169 neighbors = 3-7M ops — GPU-parallel. |
-| Land transitions (element-wise conditionals) | 50-100ms | **15-30ms** (2-3× speedup) | Simple per-cell branching + blend. Lower speedup expected — conditionals reduce GPU occupancy via warp divergence. |
-| Congestion counting (map-reduce) | 20-50ms | **5-10ms** (3-5× speedup) | Classic map-reduce: iterate ~1000 agents, bin into 4 rings. Tiny kernel but near-zero launch overhead on unified memory (M4 Pro). May not be worth the effort at 20ms baseline. |
+**Current:** `update_neighborhood_stats!` in `neighborhood.jl:26-61` — single-threaded nested loop, 40k cells × 169 neighbors = 6.8M cell accesses. **50-100ms/step.**
 
-**Total 17A predicted savings: 70-200ms → 30-60ms per step (~50-70% reduction on grid ops).**
+**Approach:** Add a new KernelAbstractions stencil kernel to `gpu_grid.jl`, following the existing `_ka_pop_stencil!` pattern. The current stencil only computes population sum at radius-4. The new kernel computes 4 outputs in one pass:
 
-Note: land economics GPU kernel already runs at ~100-500ms including CPU↔GPU sync. Batching all grid ops into a single GPU pass (upload once, run stencil + transitions + congestion, download once) could save additional sync overhead (~5-10ms per avoided transfer).
+```julia
+@kernel function _ka_neighborhood_stencil!(
+    out_pop4, out_green4, out_service4, out_pop6,
+    @Const(population), @Const(land_frac),  # land_frac is (6, rows, cols)
+    rows::Int32, cols::Int32)
+    r, c = @index(Global, NTuple)
+    pop4 = 0.0f0; pop6 = 0.0f0
+    green = 0.0f0; service = 0.0f0; count4 = 0f0
 
-- [ ] A1: Move neighborhood stats (radius-4/6 stencil) to Metal kernel — same pattern as land economics stencil, computes `nearby_population`, `nearby_green_frac`, `nearby_service_frac`, `nearby_population_r6`. **Expected: 50-100ms → 10-20ms.**
-- [ ] A2: Move land transitions to element-wise Metal kernel — pressure threshold checks + land_mix blending on GPU. **Expected: 50-100ms → 15-30ms.**
-- [ ] A3: Move congestion counting to Metal map-reduce — car drivers per ring aggregation. **Expected: 20-50ms → 5-10ms. Low priority — small absolute gain.**
-- [ ] A4: Benchmark all three vs CPU baseline, verify numerical equivalence
+    for dr in Int32(-6):Int32(6), dc in Int32(-6):Int32(6)
+        nr, nc = r + dr, c + dc
+        (1 <= nr <= rows && 1 <= nc <= cols) || continue
+        p = population[nr, nc]
+        pop6 += p
+        if -4 <= dr <= 4 && -4 <= dc <= 4
+            pop4 += p
+            # PARK=5, FARMLAND=1 in LandUse enum → indices in land_frac
+            green += land_frac[5, nr, nc] + land_frac[1, nr, nc]
+            # SHOP=3
+            service += land_frac[3, nr, nc]
+            count4 += 1.0f0
+        end
+    end
 
-### 17B: CPU Threading for Dijkstra / Walking Sheds
+    out_pop4[r, c] = pop4
+    out_green4[r, c] = count4 > 0f0 ? green / count4 : 0.0f0
+    out_service4[r, c] = count4 > 0f0 ? service / count4 : 0.0f0
+    out_pop6[r, c] = pop6
+end
+```
 
-Current timings (single-threaded, M4 Pro 10P+4E cores):
+**Implementation steps:**
 
-| Operation | Current time | Threaded prediction | Basis |
-|-----------|-------------|---------------------|-------|
-| Walking shed computation | 1-2s (every route change) | **150-300ms** (5-8× speedup) | 50-100 independent Dijkstra runs on 20k-node walk graph. Each ~15-30ms. Perfectly parallel — no shared writes. M4 Pro has 10 P-cores. Threads.@threads with 8 threads → ~7× ideal, ~5-8× realistic (Dijkstra is memory-bound, some cache contention). |
-| Transit time matrix | 200-500ms (every route change) | **30-80ms** (5-7× speedup) | All-pairs Dijkstra on transit graph (~100 stops, ~1000 edges). Each source Dijkstra ~3-5ms. 100 independent runs. Same threading benefit as walking sheds. |
-| Route candidate generation | 100-300ms (every 2 steps) | **40-100ms** (2-3× speedup) | 3 route types (loop/feeder/radial) generated independently. Each type does sequential graph work internally, so only 3-way parallelism. Limited by slowest type. |
+- [ ] A1a: Add 4 output `MtlMatrix{Float32}` buffers to `GPUGridState`: `nb_pop4`, `nb_green4`, `nb_service4`, `nb_pop6`. **Expected: 50-100ms → 10-20ms (3-5×).**
+- [ ] A1b: Write `_ka_neighborhood_stencil!` kernel (dual radius-4/6, 4 outputs)
+- [ ] A1c: Write `gpu_update_neighborhood_stats!(gpu)` wrapper — launches kernel, syncs results back to `LandParcel` fields
+- [ ] A1d: Batch with existing GPU pass — call neighborhood stencil in same upload/download cycle as land values. Saves ~5-10ms sync overhead by reusing already-uploaded `population` and `land_frac` arrays
+- [ ] A1e: CPU fallback — existing `update_neighborhood_stats!` remains as fallback in the `catch` block
+- [ ] A1f: Verify numerical equivalence (Float32 GPU vs Float64 CPU, tolerance <5% relative)
 
-**Total 17B predicted savings on route-change steps: 1.3-2.8s → 220-480ms (~4-6× speedup).** Route changes happen every 2 steps when stability gate passes, so amortized impact is ~0.6-1.4s per step on average.
+**Data flow:**
+```
+CPU parcels → sync_to_gpu! (population, land_frac already uploaded for land values)
+  → _ka_neighborhood_stencil! (GPU, ~10-20ms)
+  → sync results back → write to parcel.nearby_population, nearby_green_frac, etc.
+```
 
-Note: walking sheds are already threaded (5B in Performance Phase). B1 may be verifying/tuning existing threading rather than adding new. Need to check if `Threads.@threads` is actually active (requires `JULIA_NUM_THREADS > 1` at Julia startup).
+### 17B: CPU-Threaded Land Transitions
 
-- [ ] B1: Thread walking shed computation — `Threads.@threads` over active stops, each runs independent Dijkstra on walk graph. **Expected: 1-2s → 150-300ms (5-8× with 8 threads).**
-- [ ] B2: Thread transit time matrix precomputation — `Threads.@threads` over source stops, each runs independent Dijkstra on transit graph. **Expected: 200-500ms → 30-80ms (5-7×).**
-- [ ] B3: Thread route candidate generation — parallelize loop/feeder/radial candidate generation across route types. **Expected: 100-300ms → 40-100ms (2-3×, limited to 3-way parallelism).**
-- [ ] B4: Ensure thread safety — verify all shared data is read-only during threaded sections, no race conditions on graph structures
+**Current:** `apply_land_transitions!` in `land_dynamics.jl:102-175` — two-phase approach: (1) scan all cells for transition decisions → collect into Vector, (2) apply transitions sequentially. Phase 1 is embarrassingly parallel (read-only on parcel state). **50-100ms/step.**
 
-### 17C: Verification & Benchmarks
-- [ ] C1: All existing tests pass (60,522+)
-- [ ] C2: Numerical equivalence: GPU vs CPU paths produce identical results (within Float32 tolerance for Metal)
-- [ ] C3: Benchmark report: per-operation timings before/after, total step time improvement
-- [ ] C4: Document thread count tuning (JULIA_NUM_THREADS) in README or config
+**Why not GPU:** Decision phase has 4 conditional branches with early exits, neighborhood reads (radius-2 for shop adjacency check), and `rand()` calls. GPU warp divergence would kill performance. CPU threading is the right fit.
+
+**Approach:** Thread the decision scan (phase 1), keep sequential apply (phase 2):
+
+```julia
+function apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
+    R, C = grid.rows, grid.cols
+    # Phase 1: parallel scan — each thread collects local transitions
+    chunks = Iterators.partition(1:R, max(1, R ÷ Threads.nthreads()))
+    local_transitions = Vector{Vector{Tuple{Int,Int,LandUse}}}(undef, length(chunks))
+
+    Threads.@threads for (idx, row_range) in collect(enumerate(chunks))
+        local_t = Tuple{Int,Int,LandUse}[]
+        for r in row_range, c in 1:C
+            # ... existing decision logic (read-only on grid) ...
+            # Use thread-local RNG: rand(Xoshiro(hash(r, c, step)))
+        end
+        local_transitions[idx] = local_t
+    end
+
+    transitions = reduce(vcat, local_transitions)
+
+    # Phase 2: sequential apply (writes to grid, must be serial)
+    for (r, c, new_use) in transitions
+        # ... existing blend logic ...
+    end
+    return length(transitions)
+end
+```
+
+**Implementation steps:**
+
+- [ ] B1a: Partition grid rows into `nthreads()` chunks. **Expected: 50-100ms → 15-30ms (2-4× with 8 threads). Lower scaling due to rand() and neighborhood reads causing cache contention.**
+- [ ] B1b: Each thread collects transitions into thread-local Vector (no locks needed)
+- [ ] B1c: Thread-safe RNG — use seeded `Xoshiro` per-thread or `Random.TaskLocalRNG()` to avoid contention on global RNG. Critical: `rand() < 0.3` in shop adjacency check and `rand() < 0.6` in gentrification must be deterministic per cell for reproducibility
+- [ ] B1d: Verify: transitions identical to sequential version (same seed → same results, modulo ordering — order doesn't matter since transitions are applied atomically after scan)
+
+### 17C: Verify Walking Shed Threading
+
+**Current:** `compute_all_walking_sheds!` in `walking_shed.jl:101` already uses `Threads.@threads`. Pre-allocated result vector, each thread writes to distinct index. **Correctly parallelized.**
+
+**Issue:** Threading only works if Julia is started with `JULIA_NUM_THREADS > 1`. Need to verify this is configured.
+
+- [ ] C1: Add `JULIA_NUM_THREADS=auto` to Makefile targets (or document in README). `auto` uses all available cores on M4 Pro (14 threads)
+- [ ] C2: Add startup log: `@info "Julia threads" n=Threads.nthreads()` in `run_export.jl` / `run_growth.jl` to surface misconfiguration
+- [ ] C3: Verify: compare walking shed wall time with 1 thread vs `auto` — **Expected: 1-2s → 150-300ms (5-8×)**
+
+### 17D: Thread Route Candidate Generation
+
+**Current:** `_bootstrap_routes!` in `bus_optimizer.jl:140-142` calls three independent generators sequentially:
+```julia
+loop_candidates = generate_candidate_routes(model)    # reads model (immutable)
+feeder_candidates = generate_feeder_routes(model)     # reads model (immutable)
+radial_candidates = generate_radial_routes(model)     # reads model (immutable)
+```
+**100-300ms every 2 steps.**
+
+**Approach:** `@spawn` each generator, `fetch` results:
+
+```julia
+t_loop = Threads.@spawn generate_candidate_routes(model)
+t_feeder = Threads.@spawn generate_feeder_routes(model)
+t_radial = Threads.@spawn generate_radial_routes(model)
+candidates = vcat(fetch(t_loop), fetch(t_feeder), fetch(t_radial))
+```
+
+**Implementation steps:**
+
+- [ ] D1a: Replace sequential calls with `@spawn`/`fetch` in `_bootstrap_routes!`. **Expected: 100-300ms → 40-100ms (2-3×, limited by slowest generator).**
+- [ ] D1b: Same pattern in `_try_add_new_route!` (bus_optimizer.jl:681-684) which also calls all three generators in Phase 2
+- [ ] D1c: Verify thread safety: all three generators only read `model.zone_grid`, `model.osm_graph_drive`, `model.config`, `model.map_features`, `model.transit` — confirm no writes to shared state
+- [ ] D1d: Thread-safe RNG in generators — each generator may use `rand()` for heuristic decisions. Use `Xoshiro` seeded from main RNG per spawn
+
+### 17E: Cache Route Candidates (Phase 2)
+
+**Current:** `_try_add_new_route!` (bus_optimizer.jl:681-684) regenerates all candidates from scratch every optimization cycle (every 2 steps). This is wasteful when the underlying grid hasn't changed much.
+
+**Approach:** Cache candidates and invalidate when grid population changes significantly:
+
+```julia
+# New model property
+:cached_route_candidates => BusRoute[]
+:cached_candidates_pop_hash => UInt64(0)  # hash of population distribution
+
+function _should_regenerate_candidates(model)
+    current_hash = hash(sum(p.population for p in model.zone_grid.parcels))
+    return current_hash != model.cached_candidates_pop_hash
+end
+```
+
+**Implementation steps:**
+
+- [ ] E1a: Add `:cached_route_candidates` and `:cached_candidates_pop_hash` to model properties in `model_init.jl`
+- [ ] E1b: In `_bootstrap_routes!`: store generated candidates + population hash after Phase 1
+- [ ] E1c: In `_try_add_new_route!`: check `_should_regenerate_candidates(model)` — if false, reuse cached candidates; if true, regenerate and update cache. **Expected: save ~100-200ms on non-first optimization cycles when population hasn't shifted significantly.**
+- [ ] E1d: Invalidation: always regenerate after land transitions (transition count > 0), since land use changes affect candidate scoring
+
+### 17F: Verification & Benchmarks
+
+- [ ] F1: All existing tests pass (60,522+)
+- [ ] F2: Numerical equivalence: GPU neighborhood stats vs CPU (Float32 tolerance <5%)
+- [ ] F3: Deterministic transitions: threaded land transitions produce same result set as sequential (order-independent)
+- [ ] F4: Benchmark report comparing per-operation timings before/after:
+
+| Operation | Before | After | Method |
+|-----------|--------|-------|--------|
+| Neighborhood stats | 50-100ms | 10-20ms | GPU stencil (A1) |
+| Land transitions | 50-100ms | 15-30ms | CPU threads (B1) |
+| Walking sheds | 1-2s | 150-300ms | Already threaded, verify JULIA_NUM_THREADS (C) |
+| Route candidates | 100-300ms | 40-100ms | @spawn 3-way (D) |
+| Candidate regen (Phase 2) | 100-200ms | ~0ms (cached) | Cache + invalidation (E) |
+
+- [ ] F5: Document `JULIA_NUM_THREADS=auto` in README and Makefile
+
+### Implementation Order
+
+```
+C1-C3 (verify threading works — 10 min, biggest potential win)
+  → A1a-A1f (GPU neighborhood stencil — reuses existing GPU infra)
+    → B1a-B1d (threaded land transitions — straightforward)
+      → D1a-D1d (threaded route candidates — simple @spawn)
+        → E1a-E1d (candidate caching — low effort)
+          → F1-F5 (verification + benchmarks)
+```
 
 ---
 
-## Deferred — Route Optimization GPU (from Performance Phase)
+## Dropped Items (after code analysis)
 
-- [ ] GPU population coverage map — needs new GPU kernels + optimizer refactor. **Expected: save ~50-100ms in MILP candidate scoring (currently ~200ms). Moderate effort, moderate gain.**
-- [ ] GPU neighborhood stats — covered by 17A above
-- [ ] Cache candidate routes after MILP Phase 1 — avoid regenerating unchanged routes. **Expected: save ~100-200ms on non-first optimization cycles. Low effort, low-moderate gain.**
+- ~~B2: Thread transit time matrix~~ — n=77 stops, <1ms total. Threading overhead exceeds benefit.
+- ~~A3: GPU congestion counting~~ — ~1000 agents × 4 rings, ~20ms. Not worth GPU kernel complexity.
+- ~~GPU population coverage map~~ — moderate effort for ~50ms gain. Deferred.
 
 ---
 

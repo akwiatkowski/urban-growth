@@ -17,7 +17,7 @@ Build the complete simulation model:
 6. Compute graph-based commute distances
 7. Initialize land values and transit system
 
-The `location` parameter selects which `config/<location>.yml` to load.
+The `location` parameter selects which `locations/<location>.yml` to load.
 Ignored if `cfg` is provided explicitly.
 """
 function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
@@ -83,6 +83,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :cached_stop_walk_km => Dict{Tuple{Int,Int}, Float64}(),  # zone → nearest stop walk km
             :_last_transit_result => nothing,  # cached transit_travel_time result for bus usage recording
             :stop_lookup => Dict{Int, Vector{BusStop}}(),  # node_id → stops for O(1) lookup
+            :settlement_eligible => Tuple{Int,Int}[],  # cells eligible for new settlement
+            :settlement_weights => Float64[],           # attractiveness weights for eligible cells
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -110,6 +112,8 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                 :congestion_outer => Float64[],   # V/C ratio ring 3 (5+km)
                 :mode_stability => Float64[],     # fraction of agents with stable mode
                 :bus_budget_effective => Float64[],  # actual budget used (may be dynamic)
+                :capacity_utilization => Float64[],   # avg occupancy/capacity for residential
+                :eligible_cells => Float64[],          # count of settlement-eligible cells
             ),
         )
     )
@@ -134,6 +138,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
 
     # Pre-compute static spatial fields (distance to center, school proximity, train access)
     precompute_static_fields!(grid, cfg, features)
+
+    # Initialize cell capacities (derived from building stock or distance-based fallback)
+    initialize_capacities!(grid, cfg)
 
     # Initialize congestion model (ring-based capacity from road network)
     model.congestion = init_congestion(grid, cfg)
@@ -341,10 +348,34 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
     end
     isempty(work_zones) && (work_zones = residential_zones; work_attraction = ones(length(residential_zones)))
 
+    # Track remaining capacity per zone for capacity-aware placement
+    remaining_cap = Dict{Tuple{Int,Int}, Int}()
+    for (r, c) in residential_zones
+        p = grid.parcels[r, c]
+        remaining_cap[(r, c)] = max(0, p.capacity - p.population)
+    end
+
     for _ in 1:cfg.initial_residents
-        # Pick home zone weighted by population/centrality
+        # Pick home zone weighted by population/centrality, respecting capacity
         zone_idx = sample_weighted(rng, weights)
         home = residential_zones[zone_idx]
+
+        # If at capacity, try a few alternatives
+        pop_delta = round(Int, weight)
+        if get(remaining_cap, home, 0) < pop_delta
+            found = false
+            for _ in 1:5
+                zone_idx = sample_weighted(rng, weights)
+                home = residential_zones[zone_idx]
+                if get(remaining_cap, home, 0) >= pop_delta
+                    found = true
+                    break
+                end
+            end
+            # If still full, place anyway (overflow is acceptable at init)
+            !found && (home = residential_zones[zone_idx])
+        end
+
         home_parcel = grid.parcels[home...]
 
         # Pick work zone with gravity model: attraction / (1 + d²)
@@ -366,7 +397,8 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
             weight = weight
         )
 
-        grid.parcels[home...].population += round(Int, weight)
+        grid.parcels[home...].population += pop_delta
+        remaining_cap[home] = get(remaining_cap, home, 0) - pop_delta
     end
 end
 

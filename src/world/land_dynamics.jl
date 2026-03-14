@@ -167,6 +167,11 @@ function apply_land_transitions!(grid::ZoneGrid, cfg::SimConfig)
         parcel.land_mix = blended
         # Reset vacancy counter after transition
         parcel.vacancy_quarters = 0
+
+        # Set capacity on newly developed cells (Phase 16)
+        if new_use == RESIDENTIAL || new_use == SHOP
+            parcel.capacity = max(cfg.min_capacity, compute_cell_capacity(parcel, cfg))
+        end
     end
 
     n = length(transitions)

@@ -137,6 +137,7 @@ mutable struct LandParcel
     building_area_m2::Float64         # total building footprint area in m²
     amenity_count::Int                # number of amenity POIs in this cell
     shop_count::Int                   # number of shop POIs in this cell
+    capacity::Int                     # max population this cell can hold (Phase 16)
 
     # ── Pre-computed static fields (Phase 12C) ────────────────────────────
     # Set once by precompute_static_fields!() after features loaded.
@@ -157,14 +158,14 @@ mutable struct LandParcel
 end
 
 LandParcel(lu::LandUse, lat::Float64, lon::Float64) = LandParcel(
-    pure_mix(lu), 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0,
+    pure_mix(lu), 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0, 0,
     0.0, 0.0, false,
     0, 0.0, 0.0, 0,
     0, 0.5
 )
 
 LandParcel(mix::LandMix, lat::Float64, lon::Float64) = LandParcel(
-    mix, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0,
+    mix, 0, 0, 0.0, 0.0, 0.0, lat, lon, 0, 0, 0.0, 0, 0, 0,
     0.0, 0.0, false,
     0, 0.0, 0.0, 0,
     0, 0.5

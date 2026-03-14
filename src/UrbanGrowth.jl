@@ -35,6 +35,7 @@ include("world/precompute.jl")
 include("world/neighborhood.jl")
 include("world/congestion.jl")
 include("world/land_dynamics.jl")
+include("world/settlement.jl")
 include("world/gpu_grid.jl")
 
 # Agent behaviors (depends on types + world)
@@ -71,6 +72,8 @@ export RoadSegment, parse_road_segments
 export build_segment_sharing, compute_offset_routes, compute_stop_metrics, all_unique_stops
 export expand_path_geometry
 export collect_metrics!
+export compute_cell_capacity, compute_settlement_weights, compute_eligible_cells
+export initialize_capacities!, update_capacities!
 export initialize_model, get_osm_bounds
 export urban_agent_step!, urban_model_step!
 export run_dashboard

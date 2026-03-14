@@ -196,6 +196,61 @@ Base.@kwdef mutable struct SimConfig
     # aggregate behavior. Set via MAX_AGENTS env var.
     max_agents::Int = 0
 
+    # ── Settlement model (Phase 16) ────────────────────────────────────────
+    #
+    # Cell capacity: maximum population a cell can hold, derived from building
+    # stock (building_area_m2 / area_per_person_m2) or distance-based fallback.
+    # Source: GUS 2021 avg dwelling space 29 m²/person, ~35 m² gross.
+    area_per_person_m2::Float64 = 35.0        # m² gross floor area per resident
+    default_capacity_center::Int = 40         # fallback for center (<1km), ~4-story building
+    default_capacity_middle::Int = 12         # fallback for middle ring (1-3km), terraced house
+    default_capacity_outer::Int = 4           # fallback for outer ring (>3km), single-family
+    min_capacity::Int = 2                     # absolute minimum (at least one household)
+
+    # Capacity growth: near-full cells with high dev pressure can expand.
+    # occupancy >= capacity_growth_occupancy AND dev_pressure >= dev_threshold
+    # → capacity grows by capacity_growth_rate each step.
+    capacity_growth_rate::Float64 = 0.1       # 10% capacity increase per step when triggered
+    capacity_growth_occupancy::Float64 = 0.8  # min occupancy fraction to trigger growth
+
+    # Settlement attractiveness weights (used for weighted placement)
+    # Higher weight = more attractive for new residents.
+    settle_w_service::Float64 = 0.20          # SHOP fraction in neighborhood
+    settle_w_transit::Float64 = 0.15          # transit quality (stop proximity × frequency)
+    settle_w_green::Float64 = 0.10            # green space fraction
+    settle_w_center::Float64 = 0.15           # centrality (1 / (1 + d_center))
+    settle_w_road::Float64 = 0.10             # road access (nearest_node > 0)
+    settle_w_crowd::Float64 = 0.15            # crowding penalty (1 - occupancy)
+    settle_w_price::Float64 = 0.15            # affordability (inverse land value)
+
+    # Park-density interaction: parks soften crowding penalty.
+    # When green_frac > threshold, crowding penalty reduced by relief factor.
+    # Source: McCord et al. (2014) — apartments near parks +42-49% premium
+    green_crowd_threshold::Float64 = 0.15     # min green fraction for relief
+    green_crowd_relief::Float64 = 0.3         # 30% reduction in crowding penalty near parks
+
+    # Settlement sharpness: temperature parameter for softmax sampling.
+    # Higher β → more deterministic (always pick best cell).
+    # Lower β → more exploration (spread across eligible cells).
+    settlement_beta::Float64 = 5.0
+
+    # School distance constraint for settlement eligibility.
+    # When true, cells beyond school_max_km from nearest school are excluded.
+    # Source: 2023 Polish spatial planning reform — 1500m/3000m for new development.
+    enforce_school_distance::Bool = false
+
+    # Transit quality reference: max observed boardings for normalization.
+    # Auto-computed at runtime; this is a fallback if no transit data exists.
+    transit_ridership_reference::Float64 = 100.0
+
+    # Transport mode: :full runs MILP optimizer each reoptimize interval.
+    # :growth freezes routes after init bootstrap — fast growth-only simulation.
+    transport_mode::Symbol = :full
+
+    # Density satisfaction: weight for occupancy comfort in satisfaction formula.
+    # High occupancy (>80% of capacity) reduces satisfaction.
+    w_density::Float64 = 0.10
+
     # External employment centers (populated from YAML external_cities section)
     external_cities::Vector{ExternalCity} = ExternalCity[]
 
@@ -363,7 +418,12 @@ function apply_overrides!(cfg::SimConfig, data::Dict)
         hasfield(SimConfig, sym) || continue
         T = fieldtype(SimConfig, sym)
         try
-            setfield!(cfg, sym, convert(T, value))
+            if T === Symbol
+                # convert(Symbol, "growth") throws MethodError — handle explicitly
+                setfield!(cfg, sym, Symbol(value))
+            else
+                setfield!(cfg, sym, convert(T, value))
+            end
         catch
             # Skip unconvertible types (NTuple, Vector{ExternalCity}, etc.)
         end

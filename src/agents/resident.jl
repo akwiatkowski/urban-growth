@@ -159,15 +159,16 @@ end
 
 Resident utility function:
   U = w_commute*(1 - t/90) + w_rent*(1 - rent/income) + w_green*green
-    + w_service*service + w_school*school_proximity
+    + w_service*service + w_school*school + w_density*density_comfort
 
 - t: commute time in minutes; 90 min is the "misery threshold"
 - rent: estimated from land value of home zone
 - green: sum of PARK + FARMLAND fractions in neighborhood (fractional from LandMix)
 - service: sum of SHOP fractions in neighborhood (fractional from LandMix)
 - school_proximity: 1 - clamp(d_nearest_school / 3 km, 0, 1) — opt-in via w_school > 0
+- density_comfort: 1 - occupancy, softened by park proximity (Phase 16)
 
-When w_school > 0, all weights are renormalized to sum to 1.0.
+All weights are renormalized to sum to 1.0.
 """
 function compute_satisfaction(model, agent::Resident)
     cfg = model.config
@@ -189,14 +190,24 @@ function compute_satisfaction(model, agent::Resident)
     # School proximity (opt-in via w_school > 0, pre-computed in Phase 12C)
     school_util = cfg.w_school > 0.0 ? home.school_proximity : 0.0
 
-    # Compute weighted utility — renormalize weights if w_school > 0
-    w_total = cfg.w_commute + cfg.w_rent + cfg.w_green + cfg.w_service + cfg.w_school
+    # Density comfort: high occupancy reduces satisfaction (Phase 16)
+    # Parks near home soften the crowding discomfort (McCord et al. 2014)
+    occupancy = home.capacity > 0 ? home.population / home.capacity : 0.5
+    density_comfort = max(0.0, 1.0 - clamp(occupancy, 0.0, 1.5))
+    if green_access > cfg.green_crowd_threshold
+        density_comfort = density_comfort + (1.0 - density_comfort) * cfg.green_crowd_relief
+    end
+
+    # Compute weighted utility — renormalize weights including w_density
+    w_total = cfg.w_commute + cfg.w_rent + cfg.w_green + cfg.w_service +
+              cfg.w_school + cfg.w_density
     if w_total > 0.0
         U = (cfg.w_commute * commute_util +
              cfg.w_rent * rent_util +
              cfg.w_green * green_access +
              cfg.w_service * service_access +
-             cfg.w_school * school_util) / w_total
+             cfg.w_school * school_util +
+             cfg.w_density * density_comfort) / w_total
     else
         U = 0.5
     end
@@ -238,29 +249,70 @@ function maybe_relocate!(model, agent::Resident)
     rand() > cfg.relocation_rate && return
 
     grid = model.zone_grid
+    rng_reloc = abmrng(model)
 
-    # Find a better zone: sample random residential zones and pick the best
-    best_value = -Inf
+    # Use settlement-weighted search: sample from cached eligible cells
+    # with work proximity bonus per-agent
+    eligible = model.settlement_eligible
+    base_weights = model.settlement_weights
     best_zone = agent.home_zone
-    for _ in 1:10
-        r = rand(1:grid.rows)
-        c = rand(1:grid.cols)
-        p = grid.parcels[r, c]
-        has_use(p.land_mix, RESIDENTIAL) || continue
 
-        # Score: proximity to work, transit access, reasonable land value
-        d_work = haversine_km(p.center_lat, p.center_lon,
-                              grid.parcels[agent.work_zone...].center_lat,
-                              grid.parcels[agent.work_zone...].center_lon)
-        score = -d_work + p.transit_score * 2.0 - p.land_value * 0.01
+    if !isempty(eligible) && !isempty(base_weights)
+        # Compute work proximity bonus for top candidates
+        work_parcel = grid.parcels[agent.work_zone...]
+        n_candidates = min(20, length(eligible))
 
-        # School proximity bonus (pre-computed in Phase 12C)
-        if cfg.w_school > 0.0
-            score += p.school_proximity * 2.0  # boost if nearest school < 1 km
+        # Sample candidates weighted by base settlement attractiveness
+        candidate_indices = Int[]
+        candidate_scores = Float64[]
+        for _ in 1:n_candidates
+            idx = sample_weighted(rng_reloc, base_weights)
+            (r, c) = eligible[idx]
+            p = grid.parcels[r, c]
+
+            # Skip if at capacity
+            p.population >= p.capacity && continue
+
+            # Settlement weight + work proximity bonus
+            d_work = haversine_km(p.center_lat, p.center_lon,
+                                  work_parcel.center_lat, work_parcel.center_lon)
+            work_bonus = 1.0 / (1.0 + d_work)
+            score = base_weights[idx] + 0.3 * work_bonus
+
+            push!(candidate_indices, idx)
+            push!(candidate_scores, score)
         end
-        if score > best_value
-            best_value = score
-            best_zone = (r, c)
+
+        if !isempty(candidate_scores)
+            # Normalize scores and sample
+            total_s = sum(candidate_scores)
+            if total_s > 0.0
+                candidate_scores ./= total_s
+            end
+            pick = sample_weighted(rng_reloc, candidate_scores)
+            best_zone = eligible[candidate_indices[pick]]
+        end
+    else
+        # Fallback: sample random residential zones (original behavior)
+        best_value = -Inf
+        for _ in 1:10
+            r = rand(1:grid.rows)
+            c = rand(1:grid.cols)
+            p = grid.parcels[r, c]
+            has_use(p.land_mix, RESIDENTIAL) || continue
+            p.population < p.capacity || continue
+
+            d_work = haversine_km(p.center_lat, p.center_lon,
+                                  grid.parcels[agent.work_zone...].center_lat,
+                                  grid.parcels[agent.work_zone...].center_lon)
+            score = -d_work + p.transit_score * 2.0 - p.land_value * 0.01
+            if cfg.w_school > 0.0
+                score += p.school_proximity * 2.0
+            end
+            if score > best_value
+                best_value = score
+                best_zone = (r, c)
+            end
         end
     end
 

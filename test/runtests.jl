@@ -1912,4 +1912,277 @@ using UrbanGrowth
             break
         end
     end
+
+    @testset "Settlement" begin
+        @testset "compute_cell_capacity" begin
+            cfg = SimConfig()
+
+            # Residential cell with building area → capacity from area
+            # 500 m² footprint × 2 stories = 1000 m² gross / 35 m²/person = 28
+            p = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p.building_area_m2 = 500.0
+            p.distance_to_center_km = 0.5
+            cap = compute_cell_capacity(p, cfg)
+            @test cap == 29  # round(1000/35) = 29
+
+            # Non-residential cell → min_capacity
+            park = LandParcel(PARK, 52.47, 17.28)
+            park.distance_to_center_km = 1.0
+            @test compute_cell_capacity(park, cfg) == cfg.min_capacity
+
+            # Distance-based fallback: center (<1km)
+            p_center = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p_center.distance_to_center_km = 0.5
+            @test compute_cell_capacity(p_center, cfg) == cfg.default_capacity_center
+
+            # Distance-based fallback: middle (1-3km)
+            p_mid = LandParcel(RESIDENTIAL, 52.48, 17.30)
+            p_mid.distance_to_center_km = 2.0
+            @test compute_cell_capacity(p_mid, cfg) == cfg.default_capacity_middle
+
+            # Distance-based fallback: outer (>3km)
+            p_outer = LandParcel(RESIDENTIAL, 52.50, 17.35)
+            p_outer.distance_to_center_km = 5.0
+            @test compute_cell_capacity(p_outer, cfg) == cfg.default_capacity_outer
+
+            # Min capacity enforced
+            p_tiny = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p_tiny.building_area_m2 = 1.0  # very small → would give 0 without min
+            @test compute_cell_capacity(p_tiny, cfg) >= cfg.min_capacity
+        end
+
+        @testset "compute_settlement_weights" begin
+            cfg = SimConfig()
+
+            # Create a small synthetic grid: 3×3
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(RESIDENTIAL, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].capacity = 20
+                parcels[r, c].population = 5
+                parcels[r, c].nearest_node = 1
+                parcels[r, c].distance_to_center_km = sqrt((r-2)^2 + (c-2)^2)
+                parcels[r, c].nearby_service_frac = 0.1
+                parcels[r, c].nearby_green_frac = 0.1
+                parcels[r, c].transit_score = 0.1
+                parcels[r, c].land_value = 5.0
+            end
+
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            # Center cell: most attractive (closest to center, set high service)
+            parcels[2, 2].distance_to_center_km = 0.0
+            parcels[2, 2].nearby_service_frac = 0.8
+            parcels[2, 2].transit_score = 0.9
+
+            eligible = [(r, c) for r in 1:3 for c in 1:3]
+            median_price = UrbanGrowth._median_land_value(grid, eligible)
+            weights = compute_settlement_weights(grid, cfg, eligible, median_price, 0.0)
+
+            # All weights should be positive
+            @test all(w -> w > 0, weights)
+
+            # Weights should sum to ~1.0 (probability distribution)
+            @test sum(weights) ≈ 1.0 atol=1e-10
+
+            # Center cell (2,2) = index 5 should have highest weight
+            # (best service, transit, centrality)
+            center_idx = findfirst(==((2, 2)), eligible)
+            @test weights[center_idx] == maximum(weights)
+
+            # Crowding penalty: fill a cell to reduce its attractiveness
+            parcels[1, 1].population = 19  # near capacity (20)
+            weights2 = compute_settlement_weights(grid, cfg, eligible, median_price, 0.0)
+            # Cell (1,1) should be less attractive now
+            idx_11 = findfirst(==((1, 1)), eligible)
+            @test weights2[idx_11] < weights[idx_11]
+        end
+
+        @testset "Park-density interaction" begin
+            cfg = SimConfig()
+
+            # Create two cells: one near park, one not
+            p_park = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p_park.capacity = 20
+            p_park.population = 18  # near-full
+            p_park.nearby_green_frac = 0.3   # above threshold
+            p_park.nearest_node = 1
+            p_park.distance_to_center_km = 1.0
+            p_park.nearby_service_frac = 0.1
+            p_park.transit_score = 0.1
+            p_park.land_value = 5.0
+
+            p_nopark = LandParcel(RESIDENTIAL, 52.47, 17.29)
+            p_nopark.capacity = 20
+            p_nopark.population = 18  # same crowding
+            p_nopark.nearby_green_frac = 0.05  # below threshold
+            p_nopark.nearest_node = 1
+            p_nopark.distance_to_center_km = 1.0
+            p_nopark.nearby_service_frac = 0.1
+            p_nopark.transit_score = 0.1
+            p_nopark.land_value = 5.0
+
+            parcels = reshape([p_park, p_nopark], 1, 2)
+            grid = ZoneGrid(parcels, 1, 2, 52.47, 52.48, 17.28, 17.30, 50.0)
+            eligible = [(1, 1), (1, 2)]
+
+            weights = compute_settlement_weights(grid, cfg, eligible, 5.0, 0.0)
+
+            # Park cell should be more attractive despite same crowding
+            @test weights[1] > weights[2]
+        end
+
+        @testset "Capacity growth" begin
+            cfg = SimConfig()
+
+            # Near-full cell with high dev pressure → capacity grows
+            p = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p.capacity = 20
+            p.population = 18  # 90% occupancy > 80% threshold
+            p.development_pressure = 0.7  # above dev_threshold 0.6
+
+            parcels = reshape([p], 1, 1)
+            grid = ZoneGrid(parcels, 1, 1, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            update_capacities!(grid, cfg)
+            @test p.capacity > 20  # should have grown
+
+            # Low occupancy cell → no growth
+            p2 = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p2.capacity = 20
+            p2.population = 5  # 25% occupancy < 80% threshold
+            p2.development_pressure = 0.8
+
+            parcels2 = reshape([p2], 1, 1)
+            grid2 = ZoneGrid(parcels2, 1, 1, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            update_capacities!(grid2, cfg)
+            @test p2.capacity == 20  # unchanged
+        end
+
+        @testset "School distance constraint" begin
+            cfg = SimConfig()
+            cfg.enforce_school_distance = true
+            cfg.w_school = 0.1
+
+            # Cell with school nearby → eligible
+            p_near = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p_near.capacity = 20
+            p_near.population = 5
+            p_near.nearest_node = 1
+            p_near.school_proximity = 0.8
+
+            # Cell without school → excluded
+            p_far = LandParcel(RESIDENTIAL, 52.47, 17.29)
+            p_far.capacity = 20
+            p_far.population = 5
+            p_far.nearest_node = 1
+            p_far.school_proximity = 0.0  # no school nearby
+
+            parcels = reshape([p_near, p_far], 1, 2)
+            grid = ZoneGrid(parcels, 1, 2, 52.47, 52.48, 17.28, 17.30, 50.0)
+
+            eligible = compute_eligible_cells(grid, cfg)
+            @test (1, 1) in eligible   # near school → eligible
+            @test (1, 2) ∉ eligible    # no school → excluded
+
+            # With constraint disabled, both are eligible
+            cfg.enforce_school_distance = false
+            eligible2 = compute_eligible_cells(grid, cfg)
+            @test length(eligible2) == 2
+        end
+
+        @testset "Config defaults" begin
+            cfg = SimConfig()
+
+            # Settlement model fields should have correct defaults
+            @test cfg.area_per_person_m2 == 35.0
+            @test cfg.default_capacity_center == 40
+            @test cfg.default_capacity_middle == 12
+            @test cfg.default_capacity_outer == 4
+            @test cfg.min_capacity == 2
+            @test cfg.capacity_growth_rate == 0.1
+            @test cfg.capacity_growth_occupancy == 0.8
+            @test cfg.settle_w_service == 0.20
+            @test cfg.settle_w_transit == 0.15
+            @test cfg.settle_w_green == 0.10
+            @test cfg.settle_w_center == 0.15
+            @test cfg.settle_w_road == 0.10
+            @test cfg.settle_w_crowd == 0.15
+            @test cfg.settle_w_price == 0.15
+            @test cfg.green_crowd_threshold == 0.15
+            @test cfg.green_crowd_relief == 0.3
+            @test cfg.settlement_beta == 5.0
+            @test cfg.enforce_school_distance == false
+            @test cfg.transit_ridership_reference == 100.0
+            @test cfg.transport_mode == :full
+            @test cfg.w_density == 0.10
+        end
+
+        @testset "Symbol conversion in apply_overrides!" begin
+            cfg = SimConfig()
+            apply_overrides!(cfg, Dict("transport_mode" => "growth"))
+            @test cfg.transport_mode == :growth
+        end
+
+        @testset "Capacity in LandParcel" begin
+            # Both constructors should initialize capacity to 0
+            p1 = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            @test p1.capacity == 0
+
+            p2 = LandParcel(pure_mix(SHOP), 52.47, 17.28)
+            @test p2.capacity == 0
+        end
+
+        @testset "Eligible cells" begin
+            cfg = SimConfig()
+
+            # Full cell → not eligible
+            p_full = LandParcel(RESIDENTIAL, 52.47, 17.28)
+            p_full.capacity = 10
+            p_full.population = 10
+            p_full.nearest_node = 1
+
+            # Available cell → eligible
+            p_open = LandParcel(RESIDENTIAL, 52.47, 17.29)
+            p_open.capacity = 10
+            p_open.population = 3
+            p_open.nearest_node = 1
+
+            # No road access → not eligible
+            p_noroad = LandParcel(RESIDENTIAL, 52.47, 17.30)
+            p_noroad.capacity = 10
+            p_noroad.population = 3
+            p_noroad.nearest_node = 0
+
+            parcels = reshape([p_full, p_open, p_noroad], 1, 3)
+            grid = ZoneGrid(parcels, 1, 3, 52.47, 52.48, 17.28, 17.31, 50.0)
+
+            eligible = compute_eligible_cells(grid, cfg)
+            @test (1, 1) ∉ eligible   # full
+            @test (1, 2) in eligible   # open
+            @test (1, 3) ∉ eligible   # no road
+        end
+
+        @testset "Integration: settlement metrics tracked" begin
+            cfg = SimConfig()
+            cfg.total_steps = 1
+            model = initialize_model(; seed=42, cfg=cfg)
+            grid = model.zone_grid
+
+            # After init, all cells should have capacity set
+            has_cap = any(grid.parcels[r, c].capacity > 0
+                          for r in 1:grid.rows, c in 1:grid.cols)
+            @test has_cap
+
+            # Run one step
+            Agents.step!(model, 1)
+
+            # Metrics should be tracked
+            @test length(model.metrics_history[:capacity_utilization]) == 1
+            @test length(model.metrics_history[:eligible_cells]) == 1
+            @test model.metrics_history[:capacity_utilization][1] >= 0.0
+            @test model.metrics_history[:eligible_cells][1] >= 0.0
+        end
+    end
 end

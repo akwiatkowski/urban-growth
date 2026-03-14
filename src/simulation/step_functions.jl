@@ -145,17 +145,32 @@ function urban_model_step!(model)
         rebuild_cell_caches!(model)
     end
 
+    # Update cell capacities (densification of near-full high-pressure cells)
+    update_capacities!(grid, cfg)
+
+    # Cache settlement eligibility and attractiveness weights for growth + relocation
+    model.settlement_eligible = compute_eligible_cells(grid, cfg)
+    if !isempty(model.settlement_eligible)
+        median_price = UrbanGrowth._median_land_value(grid, model.settlement_eligible)
+        max_board = _max_stop_boardings(model)
+        model.settlement_weights = compute_settlement_weights(
+            grid, cfg, model.settlement_eligible, median_price, max_board)
+    else
+        model.settlement_weights = Float64[]
+    end
+
     # Compute mode stability: fraction of agents with same mode as previous step
     mode_stability = _compute_mode_stability(model)
     model.mode_stability = mode_stability
 
-    # Bus route optimization (gated by timing AND stability)
+    # Bus route optimization (gated by timing AND stability AND transport mode)
+    # In :growth mode, routes stay frozen from init bootstrap — skip optimization.
     is_optim_step = model.step_count % cfg.bus_reoptimize_interval == 0 && model.step_count > 0
     is_bootstrap = model.transit.optimization_count == 0
     is_stable = mode_stability >= cfg.mode_stability_threshold
     did_reevaluate = false
 
-    if is_optim_step && (is_bootstrap || is_stable)
+    if cfg.transport_mode == :full && is_optim_step && (is_bootstrap || is_stable)
         t = _t0()
         routes_changed = optimize_routes!(model)
         timings[:route_optim] = _dt(t)
@@ -196,7 +211,7 @@ function urban_model_step!(model)
         else
             @info "Routes unchanged, skipping re-evaluation"
         end
-    elseif is_optim_step && !is_stable
+    elseif cfg.transport_mode == :full && is_optim_step && !is_stable
         @info "Skipped route optimization (mode stability too low)" mode_stability=round(mode_stability, digits=3) threshold=cfg.mode_stability_threshold
     end
 
@@ -212,39 +227,60 @@ function urban_model_step!(model)
         a isa Resident && (n_residents += 1)
     end
 
+    # Settlement-weighted growth: use cached eligible cells and attractiveness weights
+    eligible = model.settlement_eligible
+    settle_weights = model.settlement_weights
+
     if cfg.max_agents > 0 && n_residents >= cfg.max_agents
         # At agent cap: increase weights instead of spawning new agents.
-        # Each agent absorbs growth proportionally — total weighted population still grows.
+        # Distribute population growth proportionally to settlement weights.
         growth_factor = 1.0 + cfg.growth_rate_per_step
-        pop_added = 0.0
         for agent in allagents(model)
             agent isa Resident || continue
             old_w = agent.weight
             agent.weight *= growth_factor
-            # Distribute grid population growth to residential cells
             delta_pop = round(Int, agent.weight - old_w)
             if delta_pop > 0
                 grid.parcels[agent.home_zone...].population += delta_pop
-                pop_added += delta_pop
             end
         end
     else
-        # Normal spawning path
+        # Normal spawning path — weighted settlement sampling
         growth_per_step = max(1, round(Int, n_residents * cfg.growth_rate_per_step))
-
-        # Use cached cell lists instead of scanning all 40k cells each iteration
-        residential = model.residential_cells
         work_zones = model.work_cells
 
-        # If at cap, limit spawning to remaining slots
         if cfg.max_agents > 0
             growth_per_step = min(growth_per_step, cfg.max_agents - n_residents)
         end
 
-        for _ in 1:growth_per_step
-            isempty(residential) && continue
+        # Make mutable copies for capacity tracking within this step
+        local_eligible = copy(eligible)
+        local_weights = copy(settle_weights)
 
-            home = residential[rand(rng, 1:length(residential))]
+        for _ in 1:growth_per_step
+            # Fallback to residential_cells if no eligible settlement cells
+            if isempty(local_eligible) || isempty(local_weights)
+                residential = model.residential_cells
+                isempty(residential) && continue
+                home = residential[rand(rng, 1:length(residential))]
+            else
+                # Weighted sampling from settlement-eligible cells
+                idx = sample_weighted(rng, local_weights)
+                home = local_eligible[idx]
+
+                # Remove cell from eligible set if at capacity
+                parcel = grid.parcels[home...]
+                if parcel.population + 1 >= parcel.capacity
+                    deleteat!(local_eligible, idx)
+                    deleteat!(local_weights, idx)
+                    # Re-normalize weights
+                    if !isempty(local_weights)
+                        total_w = sum(local_weights)
+                        total_w > 0.0 && (local_weights ./= total_w)
+                    end
+                end
+            end
+
             work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
 
             pos = random_position(model)
@@ -281,6 +317,23 @@ function urban_model_step!(model)
             end
         end
     end
+end
+
+"""
+    _max_stop_boardings(model) -> Float64
+
+Maximum daily boardings across all active stops. Used for transit quality
+normalization in settlement weight computation.
+"""
+function _max_stop_boardings(model)::Float64
+    max_b = 0.0
+    for route in model.transit.routes
+        route.active || continue
+        for stop in route.stops
+            stop.daily_boardings > max_b && (max_b = stop.daily_boardings)
+        end
+    end
+    return max_b
 end
 
 """

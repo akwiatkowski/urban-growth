@@ -148,4 +148,8 @@ function collect_metrics!(model)
     # Mode stability + effective budget tracking
     push!(history[:mode_stability], model.mode_stability)
     push!(history[:bus_budget_effective], cfg.bus_budget)
+
+    # Settlement model metrics (Phase 16)
+    push!(history[:capacity_utilization], UrbanGrowth._capacity_utilization(grid))
+    push!(history[:eligible_cells], Float64(length(model.settlement_eligible)))
 end
