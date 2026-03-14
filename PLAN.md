@@ -1,6 +1,9 @@
 <!-- Generated and maintained by Claude -->
+<!-- Completed phases moved to DONE.md -->
 
-# Phase 16: Settlement Model & Growth-Transport Decoupling
+# Urban Growth ABM v2 — Active Plan
+
+## Phase 16: Settlement Model & Growth-Transport Decoupling
 
 ## Context
 
@@ -941,48 +944,66 @@ A1 (config fields)
 
 ---
 
-## Phase 16: Agent Performance — Precomputed Transit + Weight-Capped Agents + Caching
+## Phase 17: GPU Grid Expansion + CPU Threading for Graph Ops
 
-**Goal:** Reduce per-step time from ~390s to <0.5s at scale.
+**Goal**: Maximize compute throughput — expand Metal kernels for all grid-parallel work, add multi-threaded Dijkstra for graph-heavy operations.
 
-### Part 1: Precompute All-Pairs Transit Time Matrix — ✅ DONE
-- [x] 1A. New model properties `:transit_time_matrix`, `:transit_transfer_matrix`
-- [x] 1B. `precompute_transit_matrix!(model)` — Dijkstra from every stop, stored as dense matrices
-- [x] 1C. Rewrite `transit_travel_time` to use O(1) matrix lookups instead of per-call Dijkstra
-- [x] 1D. Call sites: after `build_transit_graph` at init and in step_functions
+### 17A: Expand Metal for Grid Ops
 
-### Part 2: Cache Per-Step Constants — ✅ DONE
-- [x] 2A. Cache `_average_peak_frequency` once per step (`:cached_avg_peak_freq`)
-- [x] 2B. Cache `_nearest_stop_walk_km` per zone (`:cached_stop_walk_km` Dict)
-- [x] 2C. Eliminate double Dijkstra in `_record_bus_usage!` — pass cached transit result
-- [x] 2D. Dict-based stop lookup for `_record_bus_usage!` (`:stop_lookup`)
-- [x] `_rebuild_step_caches!` rebuilds all caches after route changes
+Current timings (CPU, M4 Pro, ~200×200 grid = 40k cells):
 
-### Part 3: Cap Agents with Weights — ✅ DONE
-- [x] 3A. `weight::Float64` field on Resident agent (default 1.0)
-- [x] 3B. `max_agents::Int` on SimConfig (default 0 = no cap, from ENV `MAX_AGENTS`)
-- [x] 3C. Weight-aware initialization (initial_weight computed when cap active)
-- [x] 3D. Weight-aware growth (increase weights instead of spawning when at cap)
-- [x] 3E. Weight-aware metrics in collectors.jl (pop, mode counts, energy all use agent.weight)
-- [x] 3F. Weight-aware subsystems: congestion, commute OD, relocation, route_analysis, export maps
-- [x] 3G. ENV parsing in run_export.jl
+| Operation | Current CPU time | GPU prediction | Basis |
+|-----------|-----------------|----------------|-------|
+| Neighborhood stats (radius-4/6 stencil) | 50-100ms | **10-20ms** (3-5× speedup) | Same stencil pattern as land economics kernel which achieves ~3× on Metal. 40k cells × 81-169 neighbors = 3-7M ops — GPU-parallel. |
+| Land transitions (element-wise conditionals) | 50-100ms | **15-30ms** (2-3× speedup) | Simple per-cell branching + blend. Lower speedup expected — conditionals reduce GPU occupancy via warp divergence. |
+| Congestion counting (map-reduce) | 20-50ms | **5-10ms** (3-5× speedup) | Classic map-reduce: iterate ~1000 agents, bin into 4 rings. Tiny kernel but near-zero launch overhead on unified memory (M4 Pro). May not be worth the effort at 20ms baseline. |
 
-### Part 4: Route Optimization Speedup — PARTIAL
-- [ ] 4A. GPU population coverage map (deferred — needs new GPU kernels + optimizer refactor)
-- [ ] 4B. GPU neighborhood stats (deferred)
-- [ ] 4C. Cache candidate routes after Phase 1 (deferred)
-- [x] 4D. Cache SSSP results from common source nodes (LRU cache in osm_loader.jl)
+**Total 17A predicted savings: 70-200ms → 30-60ms per step (~50-70% reduction on grid ops).**
 
-### Part 5: Additional Optimizations — ✅ DONE
-- [x] 5A. Skip re-evaluation when routes unchanged (optimize_routes! returns Bool)
-- [x] 5B. Threaded walking shed computation (Threads.@threads across stops)
-- [ ] 5C. Priority queue Dijkstra (not needed — precomputed matrix eliminates per-agent Dijkstra)
+Note: land economics GPU kernel already runs at ~100-500ms including CPU↔GPU sync. Batching all grid ops into a single GPU pass (upload once, run stencil + transitions + congestion, download once) could save additional sync overhead (~5-10ms per avoided transfer).
 
-### Results (measured with MAX_AGENTS=1000, FRAMES=1)
-| Step type | Before | After |
-|-----------|--------|-------|
-| Normal step | ~390s | **84-123ms** (~4000× faster) |
-| Route optimization (routes unchanged) | ~390s | **500-1600ms** (re-eval skipped) |
-| Route optimization (routes changed) | ~390s | **700-1880ms** (re-eval 60ms) |
-| Agent-level work | ~190s | **60-80ms** |
-| Re-evaluation | ~190s | **60ms** |
+- [ ] A1: Move neighborhood stats (radius-4/6 stencil) to Metal kernel — same pattern as land economics stencil, computes `nearby_population`, `nearby_green_frac`, `nearby_service_frac`, `nearby_population_r6`. **Expected: 50-100ms → 10-20ms.**
+- [ ] A2: Move land transitions to element-wise Metal kernel — pressure threshold checks + land_mix blending on GPU. **Expected: 50-100ms → 15-30ms.**
+- [ ] A3: Move congestion counting to Metal map-reduce — car drivers per ring aggregation. **Expected: 20-50ms → 5-10ms. Low priority — small absolute gain.**
+- [ ] A4: Benchmark all three vs CPU baseline, verify numerical equivalence
+
+### 17B: CPU Threading for Dijkstra / Walking Sheds
+
+Current timings (single-threaded, M4 Pro 10P+4E cores):
+
+| Operation | Current time | Threaded prediction | Basis |
+|-----------|-------------|---------------------|-------|
+| Walking shed computation | 1-2s (every route change) | **150-300ms** (5-8× speedup) | 50-100 independent Dijkstra runs on 20k-node walk graph. Each ~15-30ms. Perfectly parallel — no shared writes. M4 Pro has 10 P-cores. Threads.@threads with 8 threads → ~7× ideal, ~5-8× realistic (Dijkstra is memory-bound, some cache contention). |
+| Transit time matrix | 200-500ms (every route change) | **30-80ms** (5-7× speedup) | All-pairs Dijkstra on transit graph (~100 stops, ~1000 edges). Each source Dijkstra ~3-5ms. 100 independent runs. Same threading benefit as walking sheds. |
+| Route candidate generation | 100-300ms (every 2 steps) | **40-100ms** (2-3× speedup) | 3 route types (loop/feeder/radial) generated independently. Each type does sequential graph work internally, so only 3-way parallelism. Limited by slowest type. |
+
+**Total 17B predicted savings on route-change steps: 1.3-2.8s → 220-480ms (~4-6× speedup).** Route changes happen every 2 steps when stability gate passes, so amortized impact is ~0.6-1.4s per step on average.
+
+Note: walking sheds are already threaded (5B in Performance Phase). B1 may be verifying/tuning existing threading rather than adding new. Need to check if `Threads.@threads` is actually active (requires `JULIA_NUM_THREADS > 1` at Julia startup).
+
+- [ ] B1: Thread walking shed computation — `Threads.@threads` over active stops, each runs independent Dijkstra on walk graph. **Expected: 1-2s → 150-300ms (5-8× with 8 threads).**
+- [ ] B2: Thread transit time matrix precomputation — `Threads.@threads` over source stops, each runs independent Dijkstra on transit graph. **Expected: 200-500ms → 30-80ms (5-7×).**
+- [ ] B3: Thread route candidate generation — parallelize loop/feeder/radial candidate generation across route types. **Expected: 100-300ms → 40-100ms (2-3×, limited to 3-way parallelism).**
+- [ ] B4: Ensure thread safety — verify all shared data is read-only during threaded sections, no race conditions on graph structures
+
+### 17C: Verification & Benchmarks
+- [ ] C1: All existing tests pass (60,522+)
+- [ ] C2: Numerical equivalence: GPU vs CPU paths produce identical results (within Float32 tolerance for Metal)
+- [ ] C3: Benchmark report: per-operation timings before/after, total step time improvement
+- [ ] C4: Document thread count tuning (JULIA_NUM_THREADS) in README or config
+
+---
+
+## Deferred — Route Optimization GPU (from Performance Phase)
+
+- [ ] GPU population coverage map — needs new GPU kernels + optimizer refactor. **Expected: save ~50-100ms in MILP candidate scoring (currently ~200ms). Moderate effort, moderate gain.**
+- [ ] GPU neighborhood stats — covered by 17A above
+- [ ] Cache candidate routes after MILP Phase 1 — avoid regenerating unchanged routes. **Expected: save ~100-200ms on non-first optimization cycles. Low effort, low-moderate gain.**
+
+---
+
+## Future — Agent Demographics + Dynamic Work Assignment
+
+Significant model extensions deferred until core dynamics are validated:
+- **F1: Household Types** — :single, :couple, :family, :elderly with differentiated behavior
+- **F2: Dynamic Work Assignment** — annual job-change probability (~5%), gravity model re-assignment
