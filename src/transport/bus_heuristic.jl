@@ -13,6 +13,32 @@ Routes follow real roads (drive network), not straight lines.
 """
 
 """
+    _remove_path_loops(path_nodes::Vector{Int}) -> Vector{Int}
+
+Strip internal revisits from a path. If a node appears twice, collapse
+everything between the two occurrences (removes the loop). This is
+defense-in-depth against anchor-bounce paths where road topology
+causes a node to be visited multiple times.
+"""
+function _remove_path_loops(path_nodes::Vector{Int})
+    isempty(path_nodes) && return path_nodes
+    seen = Dict{Int, Int}()  # node_id → index in result
+    result = Int[]
+    for nid in path_nodes
+        if haskey(seen, nid)
+            # Collapse: remove everything after the first occurrence.
+            # The first occurrence stays in result at seen[nid].
+            resize!(result, seen[nid])
+            filter!(p -> p.second <= length(result), seen)
+        else
+            push!(result, nid)
+            seen[nid] = length(result)
+        end
+    end
+    return result
+end
+
+"""
     generate_candidate_routes(model) -> Vector{BusRoute}
 
 Generate candidate loop bus routes on the real road network.
@@ -64,8 +90,21 @@ function generate_candidate_routes(model)
         end
 
         length(anchor_nodes) < 3 && continue
-        # Remove duplicates while preserving order
-        unique!(anchor_nodes)
+        # Collapse anchors within 500m — first anchor wins (higher demand
+        # since sorted_szs is demand-sorted). Prevents bouncing paths when
+        # two super-zones map to OSM nodes only 300m apart.
+        kept_anchors = Int[]
+        for nid in anchor_nodes
+            haskey(osm_graph.nodes, nid) || continue
+            nd = osm_graph.nodes[nid]
+            lat, lon = nd.location.lat, nd.location.lon
+            too_close = any(kept_anchors) do kid
+                kd = osm_graph.nodes[kid]
+                haversine_km(lat, lon, kd.location.lat, kd.location.lon) * 1000.0 < 500.0
+            end
+            too_close || push!(kept_anchors, nid)
+        end
+        anchor_nodes = kept_anchors
         length(anchor_nodes) < 3 && continue
 
         # Order anchors as a loop using nearest-neighbor TSP heuristic
@@ -91,6 +130,9 @@ function generate_candidate_routes(model)
             # If segment is empty, anchor j is unreachable via bus roads — skip it.
             # Next iteration will try from path_nodes[end] to ordered[j+1].
         end
+
+        # Strip internal revisits (defense-in-depth against bounce paths)
+        path_nodes = _remove_path_loops(path_nodes)
 
         # Validate: remove any remaining gaps so routes never have straight-line shortcuts
         path_nodes = validate_path_continuity(path_nodes, osm_graph)
@@ -634,7 +676,17 @@ function generate_feeder_routes(model)
             r = ((li - 1) % grid.rows) + 1
             c = ((li - 1) ÷ grid.rows) + 1
             nid = grid.parcels[r, c].nearest_node
-            nid > 0 && !(nid in anchor_nodes) && push!(anchor_nodes, nid)
+            nid <= 0 && continue
+            # Proximity collapse: skip if within 500m of an existing anchor
+            haskey(osm_graph.nodes, nid) || continue
+            nd = osm_graph.nodes[nid]
+            lat_n, lon_n = nd.location.lat, nd.location.lon
+            too_close = any(anchor_nodes) do kid
+                haskey(osm_graph.nodes, kid) || return false
+                kd = osm_graph.nodes[kid]
+                haversine_km(lat_n, lon_n, kd.location.lat, kd.location.lon) * 1000.0 < 500.0
+            end
+            too_close || push!(anchor_nodes, nid)
         end
         length(anchor_nodes) < 2 && continue
 
@@ -652,6 +704,7 @@ function generate_feeder_routes(model)
                 end
             end
         end
+        path_nodes = _remove_path_loops(path_nodes)
         path_nodes = validate_path_continuity(path_nodes, osm_graph)
         isempty(path_nodes) && continue
 
@@ -755,6 +808,7 @@ function generate_radial_routes(model)
         # Build path: center → peripheral
         path_nodes = shortest_path_nodes(osm_graph, center_node, target_node; weights=bus_w)
         isempty(path_nodes) && continue
+        path_nodes = _remove_path_loops(path_nodes)
 
         # Place stops
         stops = place_stops_on_path(path_nodes, osm_graph, grid, model, cfg)

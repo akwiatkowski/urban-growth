@@ -222,6 +222,15 @@ Base.@kwdef mutable struct SimConfig
     corridor_graduation_ridership::Float64 = 50.0 # daily ridership to graduate corridor → regular route
     corridor_coverage_radius_m::Float64 = 1000.0  # cells within this radius of a stop are "covered"
 
+    # ── Route diversity constraints ──────────────────────────────────────
+    #
+    # Prevents near-duplicate routes that waste budget. Two metrics:
+    # - Jaccard: stop-level similarity (shared unique stop nodes / union)
+    # - Path overlap: Szymkiewicz-Simpson on undirected path edges
+    #   (containment-based — flags a short feeder sharing 80% of a long loop)
+    max_route_jaccard::Float64 = 0.35       # Jaccard stop similarity → MILP mutual exclusion
+    max_path_overlap::Float64 = 0.4         # Szymkiewicz-Simpson path edge overlap → mutual exclusion
+
     # ── Settlement model (Phase 16) ────────────────────────────────────────
     #
     # Cell capacity: maximum population a cell can hold, derived from building

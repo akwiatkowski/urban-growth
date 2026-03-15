@@ -2260,6 +2260,83 @@ using UrbanGrowth
         end
     end
 
+    # ═══════════════════════════════════════════════════════════════════════
+    # Route Deduplication
+    # ═══════════════════════════════════════════════════════════════════════
+
+    @testset "Route Diversity Config Defaults" begin
+        cfg = SimConfig()
+        @test cfg.max_route_jaccard == 0.35
+        @test cfg.max_path_overlap == 0.4
+    end
+
+    @testset "_remove_path_loops" begin
+        # No loops → unchanged
+        @test UrbanGrowth._remove_path_loops(Int[]) == Int[]
+        @test UrbanGrowth._remove_path_loops([1, 2, 3]) == [1, 2, 3]
+
+        # Simple loop: 1→2→3→2→4 → collapses to 1→2→4
+        @test UrbanGrowth._remove_path_loops([1, 2, 3, 2, 4]) == [1, 2, 4]
+
+        # Bounce: 1→2→3→1→4 → collapses to 1→4
+        @test UrbanGrowth._remove_path_loops([1, 2, 3, 1, 4]) == [1, 4]
+
+        # Multiple loops: 1→2→3→2→4→5→4→6
+        result = UrbanGrowth._remove_path_loops([1, 2, 3, 2, 4, 5, 4, 6])
+        @test result == [1, 2, 4, 6]
+
+        # Single node repeated
+        @test UrbanGrowth._remove_path_loops([1, 1]) == [1]
+    end
+
+    @testset "_route_jaccard uses unique nodes" begin
+        # Route with duplicate stop node_ids — Jaccard should use unique set size
+        s1 = BusStop(10, 52.0, 17.0, "A")
+        s2 = BusStop(20, 52.01, 17.01, "B")
+        s3 = BusStop(10, 52.0, 17.0, "A2")  # duplicate node_id
+        s4 = BusStop(30, 52.02, 17.02, "C")
+
+        r1 = BusRoute(1, "R1", [s1, s2, s3], Int[], 5.0, 1.0, 50.0, false, :loop, 2.0, 1.0, 0.0)
+        r2 = BusRoute(2, "R2", [s1, s4], Int[], 5.0, 1.0, 50.0, false, :loop, 2.0, 1.0, 0.0)
+
+        jac = UrbanGrowth._route_jaccard(r1, r2)
+        # r1 unique nodes: {10, 20} (2 unique), r2 unique nodes: {10, 30} (2 unique)
+        # intersection: {10} = 1, union: 2 + 2 - 1 = 3
+        # Jaccard = 1/3 ≈ 0.333
+        @test jac ≈ 1/3 atol=0.01
+    end
+
+    @testset "_path_overlap" begin
+        # Build two routes with known path_nodes
+        s1 = BusStop(1, 52.0, 17.0, "A")
+        s2 = BusStop(2, 52.01, 17.01, "B")
+
+        # Route A: path 1→2→3→4→5 (4 edges)
+        r_a = BusRoute(1, "A", [s1], [1, 2, 3, 4, 5], 5.0, 1.0, 50.0, false, :loop, 2.0, 1.0, 0.0)
+        # Route B: path 1→2→3 (2 edges) — fully contained in A
+        r_b = BusRoute(2, "B", [s2], [1, 2, 3], 5.0, 1.0, 50.0, false, :feeder, 2.0, 1.0, 0.0)
+
+        ovl = UrbanGrowth._path_overlap(r_a, r_b)
+        # B has edges {(1,2),(2,3)}, A has {(1,2),(2,3),(3,4),(4,5)}
+        # Intersection = 2, smaller = 2 → overlap = 1.0
+        @test ovl ≈ 1.0
+
+        # Route C: completely disjoint path 10→11→12
+        r_c = BusRoute(3, "C", [s1], [10, 11, 12], 5.0, 1.0, 50.0, false, :radial, 2.0, 1.0, 0.0)
+        @test UrbanGrowth._path_overlap(r_a, r_c) ≈ 0.0
+
+        # Route with <2 path nodes
+        r_short = BusRoute(4, "D", [s1], [1], 5.0, 1.0, 50.0, false, :loop, 2.0, 1.0, 0.0)
+        @test UrbanGrowth._path_overlap(r_a, r_short) ≈ 0.0
+
+        # Partial overlap: path 2→3→4→6 shares edges (2,3) and (3,4) with A
+        r_d = BusRoute(5, "E", [s1], [2, 3, 4, 6], 5.0, 1.0, 50.0, false, :loop, 2.0, 1.0, 0.0)
+        ovl_d = UrbanGrowth._path_overlap(r_a, r_d)
+        # D edges: {(2,3),(3,4),(4,6)}, A edges: {(1,2),(2,3),(3,4),(4,5)}
+        # Intersection: {(2,3),(3,4)} = 2, smaller = min(3,4) = 3 → 2/3
+        @test ovl_d ≈ 2/3 atol=0.01
+    end
+
     @testset "Organic Growth (Phase 18)" begin
         @testset "Construction: find_construction_sites" begin
             cfg = SimConfig()

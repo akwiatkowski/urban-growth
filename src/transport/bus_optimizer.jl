@@ -164,10 +164,16 @@ function _bootstrap_routes!(model)
         end
     end
 
-    # Pre-compute pairwise overlap for constraints
+    # Pre-compute pairwise overlap for constraints.
+    # Two metrics: Jaccard on stops (catches shared stops) and Szymkiewicz-Simpson
+    # on path edges (catches routes sharing long road segments with different stops).
     overlapping_pairs = Tuple{Int, Int}[]
     for i in 1:n, j in (i + 1):n
-        _route_jaccard(candidates[i], candidates[j]) > 0.5 && push!(overlapping_pairs, (i, j))
+        jac = _route_jaccard(candidates[i], candidates[j])
+        path_ovl = _path_overlap(candidates[i], candidates[j])
+        if jac > cfg.max_route_jaccard || path_ovl > cfg.max_path_overlap
+            push!(overlapping_pairs, (i, j))
+        end
     end
 
     m = Model(HiGHS.Optimizer)
@@ -225,6 +231,26 @@ function _bootstrap_routes!(model)
             total_ridership += coverage[r]
         end
     end
+
+    # Post-MILP diversity filter: MILP only enforces pairwise constraints.
+    # A cluster of 3+ routes where no pair exceeds the threshold individually
+    # can all be selected. Greedy post-filter catches these.
+    sort!(active_routes, by=r -> -r.ridership)
+    filtered = BusRoute[]
+    for route in active_routes
+        dominated = any(filtered) do existing
+            _path_overlap(route, existing) > 0.5
+        end
+        if dominated
+            route.active = false
+            total_cost -= route.cost_per_trip * route.frequency
+            total_ridership -= route.ridership
+            @info "Post-MILP diversity: dropped overlapping route" name=route.name
+        else
+            push!(filtered, route)
+        end
+    end
+    active_routes = filtered
 
     transit.routes = active_routes
     transit.total_cost = total_cost
@@ -745,8 +771,13 @@ function _try_add_new_route!(model)
             end
         end
         # Accept if <50% of catchment population is already served
+        # AND path doesn't duplicate an existing route's road segments
         overlap_frac = total_pop > 0 ? overlapping_pop / total_pop : 1.0
-        if overlap_frac < 0.5
+        path_dominated = any(transit.routes) do existing
+            existing.active || return false
+            _path_overlap(c, existing) > cfg.max_path_overlap
+        end
+        if overlap_frac < 0.5 && !path_dominated
             push!(viable, c)
         end
     end
@@ -1089,8 +1120,30 @@ function _route_jaccard(a::BusRoute, b::BusRoute)
         end
     end
 
-    union_size = length(a.stops) + length(b.stops) - intersection
+    # Use unique node counts (from Sets), not raw stop counts which include
+    # duplicates from path bouncing — raw length deflates the denominator.
+    union_size = length(a_nodes) + length(b_nodes) - intersection
     return union_size > 0 ? intersection / union_size : 0.0
+end
+
+"""
+    _path_overlap(a::BusRoute, b::BusRoute) -> Float64
+
+Szymkiewicz-Simpson coefficient on undirected path edges.
+
+Measures containment: what fraction of the *smaller* route's path is shared
+with the larger route. A 5-stop feeder sharing 80% of its path with a
+20-stop loop has Jaccard ~0.2 but Simpson = 0.8 — correctly flagging
+the feeder as mostly redundant. For small towns where routes are short,
+containment is the right question to ask.
+"""
+function _path_overlap(a::BusRoute, b::BusRoute)
+    (length(a.path_nodes) < 2 || length(b.path_nodes) < 2) && return 0.0
+    edges_a = Set(minmax(a.path_nodes[i], a.path_nodes[i+1]) for i in 1:length(a.path_nodes)-1)
+    edges_b = Set(minmax(b.path_nodes[i], b.path_nodes[i+1]) for i in 1:length(b.path_nodes)-1)
+    isect = length(edges_a ∩ edges_b)
+    smaller = min(length(edges_a), length(edges_b))
+    return smaller > 0 ? isect / smaller : 0.0
 end
 
 # ── Stop merging ─────────────────────────────────────────────────────────────
