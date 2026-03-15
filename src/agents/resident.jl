@@ -328,9 +328,9 @@ function maybe_relocate!(model, agent::Resident)
         compute_commute_distance!(model, agent)
 
         # Move on the OSM graph to the new zone's nearest node
-        new_node = grid.parcels[best_zone...].nearest_node
-        if new_node > 0
-            move_agent!(agent, OSM.nearest_road(new_node, model), model)
+        new_parcel = grid.parcels[best_zone...]
+        if new_parcel.nearest_node > 0
+            move_agent!(agent, OSM.nearest_road((new_parcel.center_lat, new_parcel.center_lon), model), model)
         end
     end
 end

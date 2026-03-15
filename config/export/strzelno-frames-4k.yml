@@ -1,0 +1,9 @@
+# 1000-step 4K animation for Strzelno
+task: export
+location: strzelno
+total_steps: 1000
+seed: 42
+frames: true
+resolution: 4k
+growth_rate_per_step: 0.05
+max_agents: 1000
