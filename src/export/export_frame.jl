@@ -637,6 +637,42 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
         "merges_this_step" => model.merges_this_step,
     )
 
+    # ── Budget breakdown ────────────────────────────────────────────────
+    total_budget = cfg.bus_budget
+    corridor_reserved = total_budget * cfg.corridor_budget_fraction
+    corridor_used = sum(
+        r.cost_per_trip * (r.peak_frequency * cfg.peak_hours + r.offpeak_frequency * cfg.offpeak_hours)
+        for r in transit.routes if r.active && r.route_type == :corridor; init=0.0)
+    regular_budget = total_budget - corridor_reserved
+    regular_used = sum(
+        r.cost_per_trip * (r.peak_frequency * cfg.peak_hours + r.offpeak_frequency * cfg.offpeak_hours)
+        for r in transit.routes if r.active && r.route_type != :corridor; init=0.0)
+
+    budget_data = Dict(
+        "total" => round(total_budget, digits=0),
+        "regular" => round(regular_budget, digits=0),
+        "regular_used" => round(regular_used, digits=0),
+        "corridor_reserved" => round(corridor_reserved, digits=0),
+        "corridor_used" => round(corridor_used, digits=0),
+    )
+
+    # ── Corridor route details ────────────────────────────────────────────
+    corridor_data = []
+    for route in transit.routes
+        route.active || continue
+        route.route_type == :corridor || continue
+        # Find target village name (last stop)
+        target_village = !isempty(route.stops) ? route.stops[end].name : "Unknown"
+        push!(corridor_data, Dict(
+            "id" => route.id,
+            "name" => route.name,
+            "target_village" => target_village,
+            "ridership" => round(route.observed_ridership, digits=1),
+            "stops" => length(route.stops),
+            "distance_km" => round(route_distance_km(route, osm_graph), digits=2),
+        ))
+    end
+
     # ── Assemble ────────────────────────────────────────────────────────
     data = Dict(
         "step" => step,
@@ -653,6 +689,8 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
         "avg_satisfaction" => n > 0 ? round(h[:avg_satisfaction][end], digits=3) : 0.0,
         "construction" => construction_data,
         "agents" => agents_data,
+        "budget" => budget_data,
+        "corridor_routes" => corridor_data,
         "transit" => Dict(
             "total_ridership" => round(transit.total_ridership, digits=0),
             "total_cost" => round(transit.total_cost, digits=0),

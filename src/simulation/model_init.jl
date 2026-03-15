@@ -112,6 +112,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :constructions_this_step => 0,               # counter reset each step
             :merges_this_step => 0,                      # counter reset each step
             :merge_pressure_steps => 0,                  # consecutive steps at ≥80% pool pressure
+            :population_history => Dict{Tuple{Int,Int}, Vector{Int}}(),  # per-cell population snapshots for growth trend detection
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],

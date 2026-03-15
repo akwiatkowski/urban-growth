@@ -98,6 +98,11 @@ function optimize_routes!(model)::Bool
         _optimize_frequencies!(model)
     end
 
+    # ── Phase 3: Growth corridor management (separate budget) ─────────
+    # Runs every cycle: graduate successful corridors, remove stagnant ones,
+    # create new corridors to growing villages outside transit coverage.
+    _update_corridor_routes!(model)
+
     update_transit_scores!(model)
 
     # Detect if routes actually changed (structure, not just frequencies)
@@ -178,8 +183,9 @@ function _bootstrap_routes!(model)
         cost_weight * sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n)
     )
 
-    # Budget constraint
-    @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= cfg.bus_budget)
+    # Budget constraint (regular routes use total minus corridor reservation)
+    regular_budget = cfg.bus_budget * (1.0 - cfg.corridor_budget_fraction)
+    @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= regular_budget)
 
     # Frequency bounds linked to route selection
     for r in 1:n
@@ -312,6 +318,7 @@ function _modify_one_route!(model)
 
     for (ri, route) in enumerate(transit.routes)
         route.active || continue
+        route.route_type == :corridor && continue  # corridors managed separately
         isempty(route.stops) && continue
         !isempty(route.prev_stops) && continue
 
@@ -529,8 +536,10 @@ function _try_move_weak_stops!(route::BusRoute, model)
 
         if best_node != s.node_id
             old_name = s.name
+            cfg_ns = model.config
             route.stops[i] = BusStop(best_node, best_lat, best_lon,
-                name_stop(best_lat, best_lon, model.map_features, old_name))
+                name_stop(best_lat, best_lon, model.map_features, old_name;
+                          center_lat=cfg_ns.center_lat, center_lon=cfg_ns.center_lon))
             moves += 1
             @info "Modified route: moved stop" route=route.name old=old_name new=route.stops[i].name
         end
@@ -577,8 +586,10 @@ function _try_insert_stops_in_gaps!(route::BusRoute, model)
                 end
             end
             if best_node > 0
+                cfg_ns = model.config
                 new_stop = BusStop(best_node, best_lat, best_lon,
-                    name_stop(best_lat, best_lon, model.map_features, ""))
+                    name_stop(best_lat, best_lon, model.map_features, "";
+                              center_lat=cfg_ns.center_lat, center_lon=cfg_ns.center_lon))
                 insert!(route.stops, i + 1, new_stop)
                 inserts += 1
                 @info "Modified route: inserted stop" route=route.name stop=new_stop.name
@@ -646,7 +657,8 @@ function _try_extend_route!(route::BusRoute, model)
             for s in route.stops)
         if !too_close
             named = BusStop(es.node_id, es.lat, es.lon,
-                name_stop(es.lat, es.lon, model.map_features, es.name))
+                name_stop(es.lat, es.lon, model.map_features, es.name;
+                          center_lat=cfg.center_lat, center_lon=cfg.center_lon))
             push!(route.stops, named)
             extended = true
             @info "Modified route: extended with stop" route=route.name stop=named.name
@@ -746,12 +758,14 @@ function _try_add_new_route!(model)
     best = viable[1]
 
     # Budget check: can we afford minimum frequency?
+    # Use regular budget (total minus corridor reservation)
+    regular_budget = cfg.bus_budget * (1.0 - cfg.corridor_budget_fraction)
     current_cost = sum(
         r.cost_per_trip * (r.peak_frequency * cfg.peak_hours + r.offpeak_frequency * cfg.offpeak_hours)
-        for r in transit.routes if r.active; init=0.0)
+        for r in transit.routes if r.active && r.route_type != :corridor; init=0.0)
     min_new_cost = best.cost_per_trip * (cfg.bus_f_min_peak * cfg.peak_hours + cfg.bus_f_min_offpeak * cfg.offpeak_hours)
 
-    if current_cost + min_new_cost > cfg.bus_budget
+    if current_cost + min_new_cost > regular_budget
         return
     end
 
@@ -777,6 +791,7 @@ function _remove_dead_routes!(transit::TransitSystem)
 
     for route in transit.routes
         route.active || continue
+        route.route_type == :corridor && continue  # corridors have their own lifecycle
         !isempty(route.prev_stops) && continue  # pending evaluation
         if route.observed_ridership < 0.5
             route.active = false
@@ -817,6 +832,7 @@ function _merge_short_routes!(model)
     merged_any = false
     for short_route in transit.routes
         short_route.active || continue
+        short_route.route_type == :corridor && continue  # corridors managed separately
         length(short_route.stops) > 3 && continue
         !isempty(short_route.prev_stops) && continue  # pending evaluation, don't touch
 
@@ -935,8 +951,12 @@ are optimized to maximize demand-weighted coverage within budget.
 function _optimize_frequencies!(model)
     cfg = model.config
     transit = model.transit
-    routes = filter(r -> r.active, transit.routes)
+    # Exclude corridor routes — they have their own budget and fixed frequency
+    routes = filter(r -> r.active && r.route_type != :corridor, transit.routes)
     isempty(routes) && return
+
+    # Budget for regular routes: total minus corridor reservation
+    regular_budget = cfg.bus_budget * (1.0 - cfg.corridor_budget_fraction)
 
     n = length(routes)
     coverage = Float64[r.ridership for r in routes]
@@ -982,7 +1002,7 @@ function _optimize_frequencies!(model)
         cfg.demand_freq_weight * sum(demand_weights[r] * fp[r] for r in 1:n)
     )
 
-    @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= cfg.bus_budget)
+    @constraint(m, sum(costs[r] * (fp[r] * cfg.peak_hours + fo[r] * cfg.offpeak_hours) for r in 1:n) <= regular_budget)
 
     for r in 1:n
         @constraint(m, fp[r] >= cfg.bus_f_min_peak)
@@ -1197,4 +1217,331 @@ function update_transit_scores!(model)
             end
         end
     end
+end
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Growth corridor routes (Phase 19)
+#
+# Policy-driven routes connecting growing villages to town center / train
+# stations. Reserved budget (corridor_budget_fraction of total) ensures
+# villages get service even when city-center routes are more cost-efficient.
+# Corridors are protected from dead route removal and frequency squeezing.
+# ══════════════════════════════════════════════════════════════════════════════
+
+"""
+    _update_corridor_routes!(model)
+
+Manage growth corridor routes — policy-driven bus lines to growing villages.
+
+Three phases each optimization cycle:
+1. **Graduate**: If a corridor route has high ridership (> graduation threshold),
+   convert it to a regular route. This frees a corridor slot.
+2. **Slow removal**: If a corridor's village stopped growing AND ridership is
+   very low (< 5 daily after 20+ steps), deactivate it to free the slot.
+3. **Create**: If a corridor slot is open, scan for "emerging settlements"
+   outside transit coverage and connect the best one.
+
+Budget: uses `corridor_budget_fraction` of total bus_budget, separate from
+the regular MILP optimization.
+"""
+function _update_corridor_routes!(model)
+    cfg = model.config
+    transit = model.transit
+    grid = model.zone_grid
+
+    # Total corridor budget
+    corridor_budget = cfg.bus_budget * cfg.corridor_budget_fraction
+
+    # Current corridor routes
+    corridors = [r for r in transit.routes if r.active && r.route_type == :corridor]
+
+    # ── Phase 1: Graduate successful corridors to regular routes ──────────
+    for route in corridors
+        if route.observed_ridership >= cfg.corridor_graduation_ridership
+            route.route_type = :loop  # graduate to regular route type
+            @info "Corridor graduated to regular route" name=route.name ridership=round(route.observed_ridership, digits=0)
+        end
+    end
+
+    # Refresh list after graduations
+    corridors = [r for r in transit.routes if r.active && r.route_type == :corridor]
+
+    # ── Phase 2: Slow removal of failed corridors ────────────────────────
+    # Only after 20+ optimization cycles AND very low ridership AND no growth.
+    # Corridors are a public service commitment — removal is very conservative.
+    for route in corridors
+        # Only consider removal after many optimization cycles have passed
+        transit.optimization_count < 20 && continue
+        route.observed_ridership >= 5.0 && continue
+
+        # Check if target area is still growing
+        target = _corridor_target_cell(route, grid)
+        if target !== nothing
+            pop_hist = model.population_history
+            if haskey(pop_hist, target) && length(pop_hist[target]) >= 2
+                recent = pop_hist[target][end]
+                old = pop_hist[target][1]
+                # If still growing (even slowly), keep the corridor
+                recent > old && continue
+            end
+        end
+
+        route.active = false
+        @info "Deactivated stagnant corridor" name=route.name cycle=transit.optimization_count ridership=round(route.observed_ridership, digits=1)
+    end
+
+    # Clean up and refresh
+    filter!(r -> r.active || r.route_type != :corridor, transit.routes)
+    corridors = [r for r in transit.routes if r.active && r.route_type == :corridor]
+
+    # ── Phase 3: Create new corridor if slot is available ────────────────
+    n_corridors = length(corridors)
+    n_corridors >= cfg.max_corridor_routes && return
+
+    # Budget available for new corridor (corridor budget minus existing corridor costs)
+    used_budget = sum(
+        r.cost_per_trip * (r.peak_frequency * cfg.peak_hours + r.offpeak_frequency * cfg.offpeak_hours)
+        for r in corridors; init=0.0)
+    available = corridor_budget - used_budget
+    available <= 0.0 && return
+
+    # Scan for emerging settlements outside transit coverage
+    candidates = _find_corridor_candidates(model)
+    isempty(candidates) && return
+
+    # Pick the best candidate and create a route
+    best = candidates[1]  # sorted by score, best first
+    village_cell, village_pop, village_growth, village_lat, village_lon = best
+
+    # Find nearest transit hub: train station preferred, else highest-boarding stop
+    hub = _find_nearest_hub(model, village_lat, village_lon)
+    hub === nothing && return
+
+    hub_node, hub_lat, hub_lon, hub_name = hub
+
+    # Build route from hub to village
+    osm_graph = model.osm_graph_drive
+    bus_w = model.bus_weights
+
+    # Find village node
+    village_node = grid.parcels[village_cell...].nearest_node
+    village_node == 0 && return
+
+    # Route path: hub → village
+    path_nodes = shortest_path_nodes(osm_graph, hub_node, village_node; weights=bus_w)
+    isempty(path_nodes) && return
+    path_nodes = validate_path_continuity(path_nodes, osm_graph)
+    isempty(path_nodes) && return
+
+    # Place stops along path
+    stops = place_stops_on_path(path_nodes, osm_graph, grid, model, cfg)
+    length(stops) < 2 && return
+
+    # Enrich stop names
+    features = model.map_features
+    stops = [BusStop(s.node_id, s.lat, s.lon,
+                     name_stop(s.lat, s.lon, features, s.name;
+                               center_lat=cfg.center_lat, center_lon=cfg.center_lon))
+             for s in stops]
+
+    # Determine village name for route label
+    village_name = _nearest_place_name(village_lat, village_lon, features)
+    if isempty(village_name)
+        village_name = stops[end].name
+    end
+    route_name = "C: $hub_name → $village_name"
+
+    # Compute route cost — check if it fits in corridor budget
+    route = BusRoute(
+        3000 + n_corridors + 1,  # ID range: 3000+ for corridors
+        route_name,
+        stops, path_nodes,
+        cfg.bus_f_min,
+        0.0, 0.0, true,
+        :corridor,
+        cfg.bus_f_min_peak,
+        cfg.bus_f_min_offpeak,
+        0.0  # observed_ridership
+    )
+    route.cost_per_trip = route_distance_km(route, osm_graph) * cfg.bus_cost_per_trip_km
+
+    min_cost = route.cost_per_trip * (cfg.bus_f_min_peak * cfg.peak_hours + cfg.bus_f_min_offpeak * cfg.offpeak_hours)
+    if min_cost > available
+        @info "Corridor route too expensive for remaining budget" name=route_name cost=round(min_cost, digits=0) available=round(available, digits=0)
+        return
+    end
+
+    route.ridership = Float64(_estimate_route_ridership(stops, grid))
+    push!(transit.routes, route)
+
+    @info "Created growth corridor route" name=route_name village=village_name population=village_pop growth=round(village_growth, digits=2) stops=length(stops) cost=round(min_cost, digits=0)
+end
+
+"""
+    _find_corridor_candidates(model) -> Vector{Tuple}
+
+Find settlement clusters outside transit coverage that are growing.
+
+Returns sorted list of (cell, population, growth_rate, lat, lon) tuples,
+best candidates first. Score = population × growth_rate × distance_to_hub.
+"""
+function _find_corridor_candidates(model)
+    cfg = model.config
+    grid = model.zone_grid
+    transit = model.transit
+    pop_hist = model.population_history
+
+    cover_radius = cfg.corridor_coverage_radius_m
+
+    # Build set of cells covered by existing transit stops
+    covered = Set{Tuple{Int,Int}}()
+    for route in transit.routes
+        route.active || continue
+        for s in route.stops
+            gc = latlon_to_grid(grid, s.lat, s.lon)
+            gc === nothing && continue
+            r0, c0 = gc
+            radius_cells = round(Int, cover_radius / grid.cell_size_m)
+            for dr in -radius_cells:radius_cells, dc in -radius_cells:radius_cells
+                nr, nc = r0 + dr, c0 + dc
+                if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+                    d_m = haversine_km(s.lat, s.lon,
+                        grid.parcels[nr, nc].center_lat, grid.parcels[nr, nc].center_lon) * 1000.0
+                    d_m <= cover_radius && push!(covered, (nr, nc))
+                end
+            end
+        end
+    end
+
+    # Find uncovered cells with population and growth
+    # Aggregate nearby cells into clusters (5-cell radius ≈ 250m)
+    cluster_radius = 5
+    visited = Set{Tuple{Int,Int}}()
+    candidates = Tuple{Tuple{Int,Int}, Int, Float64, Float64, Float64}[]
+
+    for r in 1:grid.rows, c in 1:grid.cols
+        (r, c) in covered && continue
+        (r, c) in visited && continue
+        p = grid.parcels[r, c]
+        p.population < 10 && continue  # skip very sparse cells
+
+        # Cluster: sum population in nearby uncovered cells
+        cluster_pop = 0
+        cluster_lat = 0.0
+        cluster_lon = 0.0
+        cluster_count = 0
+        for dr in -cluster_radius:cluster_radius, dc in -cluster_radius:cluster_radius
+            nr, nc = r + dr, c + dc
+            if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
+                (nr, nc) in covered && continue
+                cp = grid.parcels[nr, nc]
+                if cp.population > 0
+                    cluster_pop += cp.population
+                    cluster_lat += cp.center_lat
+                    cluster_lon += cp.center_lon
+                    cluster_count += 1
+                    push!(visited, (nr, nc))
+                end
+            end
+        end
+
+        cluster_pop < cfg.corridor_min_population && continue
+
+        cluster_lat /= cluster_count
+        cluster_lon /= cluster_count
+
+        # Check growth trend: positive growth over lookback period
+        growth_rate = 0.0
+        if haskey(pop_hist, (r, c)) && length(pop_hist[(r, c)]) >= 2
+            hist = pop_hist[(r, c)]
+            old_pop = hist[1]
+            new_pop = hist[end]
+            if old_pop > 0
+                growth_rate = (new_pop - old_pop) / old_pop
+            elseif new_pop > 0
+                growth_rate = 1.0  # new settlement (grew from zero)
+            end
+        end
+        # Also accept clusters that are populated even without recorded growth
+        # (they may have existed from init and simply lack transit coverage)
+        growth_rate = max(growth_rate, 0.0)
+
+        push!(candidates, ((r, c), cluster_pop, growth_rate, cluster_lat, cluster_lon))
+    end
+
+    # Score and sort: population × (1 + growth_rate) × distance_to_center
+    # Distance bonus rewards connecting far-away villages rather than suburban infill
+    scored = [(cell, pop, growth, lat, lon,
+               pop * (1.0 + growth) * haversine_km(lat, lon, cfg.center_lat, cfg.center_lon))
+              for (cell, pop, growth, lat, lon) in candidates]
+    sort!(scored, by=x -> -x[6])
+
+    # Return without score column
+    return [(s[1], s[2], s[3], s[4], s[5]) for s in scored]
+end
+
+"""
+    _find_nearest_hub(model, lat, lon) -> Union{Tuple, Nothing}
+
+Find the nearest transit hub for a corridor route endpoint.
+Prefers train stations, falls back to highest-boarding bus stop within 5km.
+
+Returns (node_id, lat, lon, name) or nothing.
+"""
+function _find_nearest_hub(model, lat::Float64, lon::Float64)
+    cfg = model.config
+    features = model.map_features
+    transit = model.transit
+    grid = model.zone_grid
+
+    best_node = 0
+    best_lat = 0.0
+    best_lon = 0.0
+    best_name = ""
+    best_dist = 5.0  # max 5km search radius
+
+    # Prefer train stations
+    for pf in features.points
+        pf.feature_type == :train_station || continue
+        d = haversine_km(lat, lon, pf.lat, pf.lon)
+        if d < best_dist
+            gc = latlon_to_grid(grid, pf.lat, pf.lon)
+            gc === nothing && continue
+            nid = grid.parcels[gc...].nearest_node
+            nid == 0 && continue
+            best_dist = d
+            best_node = nid
+            best_lat = pf.lat
+            best_lon = pf.lon
+            best_name = isempty(pf.name) ? "Stacja" : pf.name
+        end
+    end
+
+    # If no train station, use center node as hub
+    if best_node == 0
+        spatial_idx = model.spatial_index
+        center_node = nearest_drive_node(spatial_idx, cfg.center_lat, cfg.center_lon)
+        if center_node > 0
+            best_node = center_node
+            best_lat = cfg.center_lat
+            best_lon = cfg.center_lon
+            best_name = cfg.location_name
+        end
+    end
+
+    best_node == 0 && return nothing
+    return (best_node, best_lat, best_lon, best_name)
+end
+
+"""
+    _corridor_target_cell(route, grid) -> Union{Tuple{Int,Int}, Nothing}
+
+Find the grid cell of the corridor route's target village (the terminal stop
+furthest from the first stop). Used for growth trend checking.
+"""
+function _corridor_target_cell(route::BusRoute, grid::ZoneGrid)
+    isempty(route.stops) && return nothing
+    # Last stop is the village terminal
+    last_stop = route.stops[end]
+    return latlon_to_grid(grid, last_stop.lat, last_stop.lon)
 end

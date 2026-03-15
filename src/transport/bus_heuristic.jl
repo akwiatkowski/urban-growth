@@ -103,7 +103,8 @@ function generate_candidate_routes(model)
         # Enrich stop names with nearby landmarks from MapFeatures
         map_features = model.map_features
         stops = [BusStop(s.node_id, s.lat, s.lon,
-                         name_stop(s.lat, s.lon, map_features, s.name))
+                         name_stop(s.lat, s.lon, map_features, s.name;
+                                   center_lat=cfg.center_lat, center_lon=cfg.center_lon))
                  for s in stops]
 
         # Build human-readable route name from notable stops
@@ -351,17 +352,22 @@ function place_stops_on_path(path_nodes::Vector{Int}, osm_graph, grid, model, cf
 end
 
 """
-    name_stop(lat, lon, map_features::MapFeatures, fallback::String) -> String
+    name_stop(lat, lon, map_features::MapFeatures, fallback::String;
+              center_lat::Float64=0.0, center_lon::Float64=0.0) -> String
 
 Enrich a bus stop name with the nearest named feature from MapFeatures.
 Searches PointFeatures (schools, stations, churches) and PlaceLabels
-(town/village names) within 200m. Returns `fallback` if no named
-feature is found nearby.
+(town/village names) within 200m.
+
+If no named feature is found, resolves the fallback code (e.g. "R-S14")
+to "<nearest place> <cardinal direction>" using the stop's bearing
+from the town center.
 
 Priority: PointFeatures first (more specific), then PlaceLabels.
 """
 function name_stop(lat::Float64, lon::Float64, map_features::MapFeatures,
-                   fallback::String)
+                   fallback::String;
+                   center_lat::Float64=0.0, center_lon::Float64=0.0)
     best_name = fallback
     best_dist = 200.0  # meters
 
@@ -392,46 +398,142 @@ function name_stop(lat::Float64, lon::Float64, map_features::MapFeatures,
     # by keeping just the type keyword + nearest place name
     best_name = _shorten_stop_name(best_name, lat, lon, map_features)
 
+    # If still a fallback code (R-S14, F-S3 etc.), resolve to place + direction.
+    # Only resolve if there's a nearby place (within 2km) — otherwise keep the code.
+    if occursin(r"^[A-Z]+-?S\d+$", best_name)
+        place = _nearest_place_name(lat, lon, map_features; max_km=2.0)
+        if !isempty(place) && center_lat != 0.0 && center_lon != 0.0
+            dir = _cardinal_direction(lat, lon, center_lat, center_lon)
+            best_name = "$place $dir"
+        elseif !isempty(place)
+            best_name = place
+        end
+    end
+
     return best_name
+end
+
+"""
+    _cardinal_direction(lat, lon, center_lat, center_lon) -> String
+
+Compute compass direction label (N, NE, E, SE, S, SW, W, NW) from
+the town center to the given point. Used for stop naming when no
+landmark is available.
+"""
+function _cardinal_direction(lat::Float64, lon::Float64,
+                             center_lat::Float64, center_lon::Float64)
+    dlat = lat - center_lat
+    dlon = lon - center_lon
+    # atan(y, x) where y=dlon (east), x=dlat (north) → angle from north
+    angle = atan(dlon, dlat) * 180.0 / π
+    angle < 0 && (angle += 360.0)
+
+    # 8 compass sectors, each 45° wide, centered on the cardinal direction
+    dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    idx = mod(round(Int, angle / 45.0), 8) + 1
+    return dirs[idx]
 end
 
 """
     _shorten_stop_name(name, lat, lon, map_features) -> String
 
 Shorten verbose stop names to fit on maps.
-- "liceum" in name → "Liceum <nearest place>" (strip everything else)
-- Hard limit: 40 characters (truncate with "…")
-- Soft target: ~30 characters
+
+Rules (applied in order):
+1. Schools: "Szkoła Podstawowa nr 6 im. …" → "Szkoła Podstawowa 6"
+2. Zespół Szkół: "Zespół Szkół Nr 1 im. …" → "Zespół Szkół 1"
+3. Liceum/Gimnazjum/Technikum → "Liceum <place>"
+4. Kindergartens: strip "Niepubliczne" and quotes around nickname
+5. Churches/chapels: "Kościół pw. …" → "Kościół <place>", same for Cerkiew, Kaplica
+6. Hospitals: "Szpital w Szczecinku" → "Szpital <place>"
+7. Hard limit: 30 characters (truncate with "…")
 """
 function _shorten_stop_name(name::String, lat::Float64, lon::Float64,
                             map_features::MapFeatures)
     lname = lowercase(name)
 
-    # Keywords that should be simplified to "Keyword <place>"
-    short_keywords = [
+    # ── 1. Schools: extract type + number ────────────────────────────────
+    # "Szkoła Podstawowa nr 6 im. Zdobywców Kosmosu" → "Szkoła Podstawowa 6"
+    m_school = match(r"(Szkoła Podstawowa)\s*(nr\.?\s*)?(\d+)"i, name)
+    if m_school !== nothing
+        return "Szkoła Podstawowa $(m_school[3])"
+    end
+
+    # ── 2. Zespół Szkół: extract number, drop patronage ──────────────────
+    m_zs = match(r"(Zespół Szkół\w*)\s*(Nr\.?\s*)?(\d+)"i, name)
+    if m_zs !== nothing
+        return "Zespół Szkół $(m_zs[3])"
+    end
+
+    # ── 3. Liceum / Gimnazjum / Technikum → "Type <place>" ──────────────
+    type_place_keywords = [
         ("liceum", "Liceum"),
         ("gimnazjum", "Gimnazjum"),
         ("technikum", "Technikum"),
     ]
-    for (kw, label) in short_keywords
+    for (kw, label) in type_place_keywords
         if occursin(kw, lname)
             place = _nearest_place_name(lat, lon, map_features)
             return isempty(place) ? label : "$label $place"
         end
     end
 
-    # Hard limit: truncate at 40 characters
-    if length(name) > 40
-        return name[1:prevind(name, 40)] * "…"
+    # ── 4. Kindergartens: simplify verbose forms ─────────────────────────
+    # "Przedszkole Niepubliczne "Nutka"" → "Przedszkole Nutka"
+    # "Niepubliczne Przedszkole i Żłobek Zaczarowany…" → "Przedszkole <place>"
+    if occursin("przedszkol", lname)
+        # Try to extract a short nickname from quotes (", „, ")
+        m_nick = match(r"[\x22\u201E\u201C]([^\x22\u201D]+)[\x22\u201D]", name)
+        if m_nick !== nothing
+            return "Przedszkole $(m_nick[1])"
+        end
+        # Try to extract a single-word name after "Przedszkole"
+        m_name = match(r"Przedszkole\s+(?:Niepubliczne\s+)?(\w+)"i, name)
+        if m_name !== nothing && length(m_name[1]) > 2
+            return "Przedszkole $(m_name[1])"
+        end
+        place = _nearest_place_name(lat, lon, map_features)
+        return isempty(place) ? "Przedszkole" : "Przedszkole $place"
+    end
+
+    # ── 5. Churches / Chapels: strip patron details ──────────────────────
+    # "Kościół pw. Świętego Krzysztofa" → "Kościół <place>"
+    # "Cerkiew pw. Świętego Michała Archanioła" → "Cerkiew <place>"
+    # "Kaplica pw. Miłosierdzia Bożego" → "Kaplica <place>"
+    church_keywords = [
+        ("kościół", "Kościół"),
+        ("cerkiew", "Cerkiew"),
+        ("kaplica", "Kaplica"),
+    ]
+    for (kw, label) in church_keywords
+        if occursin(kw, lname)
+            place = _nearest_place_name(lat, lon, map_features)
+            return isempty(place) ? label : "$label $place"
+        end
+    end
+
+    # ── 6. Hospitals: shorten ────────────────────────────────────────────
+    if occursin("szpital", lname)
+        place = _nearest_place_name(lat, lon, map_features)
+        return isempty(place) ? "Szpital" : "Szpital $place"
+    end
+
+    # ── 7. Hard limit: truncate at 30 characters ─────────────────────────
+    if length(name) > 30
+        return name[1:prevind(name, 30)] * "…"
     end
 
     return name
 end
 
-"""Find the nearest place label (town/village/suburb) name."""
-function _nearest_place_name(lat::Float64, lon::Float64, map_features::MapFeatures)
+"""
+Find the nearest place label (town/village/suburb) name.
+Optional `max_km` limits search radius (default: unlimited).
+"""
+function _nearest_place_name(lat::Float64, lon::Float64, map_features::MapFeatures;
+                             max_km::Float64=Inf)
     best = ""
-    best_d = Inf
+    best_d = max_km
     for pl in map_features.places
         isempty(pl.name) && continue
         d = haversine_km(lat, lon, pl.lat, pl.lon)
@@ -558,7 +660,8 @@ function generate_feeder_routes(model)
 
         # Enrich stop names
         stops = [BusStop(s.node_id, s.lat, s.lon,
-                         name_stop(s.lat, s.lon, features, s.name))
+                         name_stop(s.lat, s.lon, features, s.name;
+                                   center_lat=cfg.center_lat, center_lon=cfg.center_lon))
                  for s in stops]
 
         # Build name: "Station → Cluster"
@@ -658,7 +761,8 @@ function generate_radial_routes(model)
 
         # Enrich stop names
         stops = [BusStop(s.node_id, s.lat, s.lon,
-                         name_stop(s.lat, s.lon, features, s.name))
+                         name_stop(s.lat, s.lon, features, s.name;
+                                   center_lat=cfg.center_lat, center_lon=cfg.center_lon))
                  for s in stops]
 
         route_name = "R: $(stops[1].name) → $(stops[end].name)"

@@ -168,4 +168,26 @@ function collect_metrics!(model)
     push!(history[:mature_agents], Float64(n_mature_count))
     push!(history[:constructions], Float64(model.constructions_this_step))
     push!(history[:merges], Float64(model.merges_this_step))
+
+    # ── Per-cell population snapshot for growth corridor detection ────────
+    # Records population every `bus_reoptimize_interval` steps to detect
+    # village growth trends without excessive memory use.
+    pop_hist = model.population_history
+    if model.step_count % cfg.bus_reoptimize_interval == 0
+        for r in 1:grid.rows, c in 1:grid.cols
+            p = grid.parcels[r, c]
+            p.population > 0 || continue
+            key = (r, c)
+            if haskey(pop_hist, key)
+                push!(pop_hist[key], p.population)
+                # Keep only the last N snapshots to bound memory
+                max_snaps = cfg.corridor_growth_lookback + 2
+                if length(pop_hist[key]) > max_snaps
+                    deleteat!(pop_hist[key], 1:length(pop_hist[key]) - max_snaps)
+                end
+            else
+                pop_hist[key] = [p.population]
+            end
+        end
+    end
 end

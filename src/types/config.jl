@@ -93,7 +93,7 @@ Base.@kwdef mutable struct SimConfig
     bus_budget_base::Float64 = 80_000.0        # fixed overhead (depot, admin, PLN/year)
     bus_budget_per_capita::Float64 = 15.0      # PLN per person per year
     bus_budget_per_passenger::Float64 = 10.0   # PLN per daily rider per year
-    bus_budget_dynamic::Bool = false            # true activates dynamic formula
+    bus_budget_dynamic::Bool = true              # dynamic budget grows with population (default on)
     bus_f_min::Float64 = 2.0          # min frequency (trips/day) if route active
     bus_f_max::Float64 = 20.0         # max frequency (trips/day)
     bus_cost_per_trip_km::Float64 = 15.0  # PLN per trip-km
@@ -208,6 +208,19 @@ Base.@kwdef mutable struct SimConfig
     merge_income_tolerance::Float64 = 0.3  # relative income diff for "similar" agents
     construction_radius_cells::Int = 2   # ~100m at 50m/cell — search radius for construction sites
     min_maturation_steps::Int = 8        # young must exist ≥8 steps (~2 years) before promotion
+
+    # ── Growth corridor routes (Phase 19) ──────────────────────────────
+    #
+    # Policy-driven bus routes connecting growing villages to town center
+    # or train stations. Reserved budget ensures villages get service even
+    # when city-center routes are more cost-efficient. This is a public
+    # service obligation, not a profit-driven decision.
+    corridor_budget_fraction::Float64 = 0.25     # 25% of total bus budget reserved for corridors
+    max_corridor_routes::Int = 2                  # max active corridor routes at any time
+    corridor_min_population::Int = 50             # min population for village to trigger corridor
+    corridor_growth_lookback::Int = 8             # steps to check for positive growth trend
+    corridor_graduation_ridership::Float64 = 50.0 # daily ridership to graduate corridor → regular route
+    corridor_coverage_radius_m::Float64 = 1000.0  # cells within this radius of a stop are "covered"
 
     # ── Settlement model (Phase 16) ────────────────────────────────────────
     #

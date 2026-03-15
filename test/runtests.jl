@@ -1833,14 +1833,23 @@ using UrbanGrowth
         @test cfg.bus_budget_base == 80_000.0
         @test cfg.bus_budget_per_capita == 15.0
         @test cfg.bus_budget_per_passenger == 10.0
-        @test cfg.bus_budget_dynamic == false
+        @test cfg.bus_budget_dynamic == true   # default is now on (Phase 19)
         @test cfg.mode_stability_threshold == 0.6
+
+        # Corridor route config defaults (Phase 19)
+        @test cfg.corridor_budget_fraction == 0.25
+        @test cfg.max_corridor_routes == 2
+        @test cfg.corridor_min_population == 50
+        @test cfg.corridor_growth_lookback == 8
+        @test cfg.corridor_graduation_ridership == 50.0
+        @test cfg.corridor_coverage_radius_m == 1000.0
     end
 
     @testset "Dynamic Budget Computation" begin
         model = initialize_model(; seed=42)
 
-        # Dynamic budget disabled → no change
+        # Explicitly disable dynamic budget → no change
+        model.config.bus_budget_dynamic = false
         old_budget = model.config.bus_budget
         UrbanGrowth.compute_dynamic_budget!(model)
         @test model.config.bus_budget == old_budget
