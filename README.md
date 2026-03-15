@@ -9,10 +9,13 @@ This is a research and learning project — an exercise in Julia, agent-based mo
 Each simulation step represents one quarter (3 months). Over 80 steps (20 years), the model evolves:
 
 - **Population dynamics** — residents arrive, relocate based on satisfaction, and choose homes via a gravity model weighted by jobs, distance, and amenities.
+- **Settlement model** — new residents settle via softmax-weighted cell attractiveness (service proximity, transit quality, green access, centrality, road access, crowding penalty, price). Cell capacity derived from OSM building stock (GUS 2021: 35 m²/person). Parks soften crowding discomfort (McCord et al. 2014). Capacity grows organically on high-pressure cells.
 - **Land use transitions** — farmland and vacant land convert to residential/commercial under development pressure (population density, road access, land value). Declining areas can revert to vacancy.
 - **Five transport modes** — walking, cycling (e-bike), bus, regional train, and car. Agents choose the mode with the lowest *generalized cost* (time x value-of-time + monetary cost), calibrated from Polish transport economics data.
-- **Bus route optimization** — a two-phase MILP optimizer (JuMP + HiGHS): bootstrap selects the best non-overlapping route set, then incremental evolution makes small mutations (add/move/remove stops, extend routes) evaluated against system-wide ridership. Peak/off-peak frequencies optimized under budget constraint. Three route types: radial, loop, and feeder.
-- **Dynamic transit budget** — optional formula: `budget = base + per_capita x population + per_passenger x daily_ridership`, scaling investment with town growth.
+- **Organic growth** — two-pool agent lifecycle (young/mature) with dynamic construction. Overcrowding spawns young agents who settle via preference-weighted sampling (urban/suburban/village), construct new buildings on FARMLAND/VACANT cells near existing settlements, and eventually promote to mature. Periodic GC merging consolidates similar agents to bound agent count.
+- **Bus route optimization** — a two-phase MILP optimizer (JuMP + HiGHS): bootstrap selects the best non-overlapping route set, then incremental evolution makes small mutations (add/move/remove stops, extend routes) evaluated against system-wide ridership. Peak/off-peak frequencies optimized under budget constraint. Four route types: radial, loop, feeder, and corridor.
+- **Growth corridors** — policy-driven bus routes connecting growing villages to town center or train stations. 25% of budget reserved for corridors (max 2 at a time). Corridors graduate to regular routes at ridership threshold, with very conservative removal (public service commitment, not profit-driven).
+- **Dynamic transit budget** — formula: `budget = base + per_capita x population + per_passenger x daily_ridership`, scaling investment with town growth. Enabled by default.
 - **Mode stability gate** — route optimization only proceeds when agent mode choices have settled (>60% stable), preventing route thrashing. Post-optimization re-evaluation immediately updates boarding data.
 - **Inter-city commuting** — residents near train stations can commute to external employment centers (e.g., Pobiedziska residents working in Poznan), with train times from real PKP/Koleje Wielkopolskie timetables.
 - **Energy accounting** — per-mode energy intensity (kWh/passenger-km) from published sources, aggregated into total transport energy and per-capita intensity.
@@ -34,7 +37,7 @@ Each simulation step represents one quarter (3 months). Over 80 steps (20 years)
 
 ## Available Locations
 
-Configuration files live in `config/`. Each YAML specifies coordinates, map area, and external employment centers with train/car travel times:
+Location configuration files live in `locations/`. Each YAML specifies coordinates, map area, and external employment centers with train/car travel times:
 
 | Location | Config Key | Region |
 |---|---|---|
@@ -57,63 +60,45 @@ Requires Julia 1.10+ and [mise](https://mise.jdx.dev/) for version management. F
 make deps
 ```
 
-Then pick a target:
+All simulation tasks use the unified runner with a scenario YAML config:
 
 ```bash
-# Interactive dashboard (default: Pobiedziska)
-make run
+# Export maps, charts, JSON, and PDF report
+make run CONFIG=config/export/pobiedziska-baseline.yml
 
-# Interactive dashboard for a specific town
-make strzelno-run
-make elk-run
-
-# Headless 20-step run, print final metrics
-make headless
-LOCATION=wagrowiec make headless
-
-# Export maps, charts, JSON, and PDF report (80 steps by default)
-make export
-LOCATION=strzelno STEPS=100 SEED=42 make export
-
-# Per-location shorthand
-make gorowo-ilawieckie-export
-
-# Policy comparison (low vs high transit budget, side-by-side charts)
-make compare
+# Interactive GLMakie dashboard
+make run CONFIG=config/dashboard/pobiedziska.yml
 
 # Budget sensitivity sweep (Pareto frontier)
-make sweep
-
-# Enhanced budget sweep (zoom around knee + stability panel)
-make budget-analysis
+make run CONFIG=config/sweep/pobiedziska-enhanced.yml
 
 # Car-free society analysis (6-parameter sweep + policy packages)
-make carfree-analysis
+make run CONFIG=config/analysis/pobiedziska-carfree.yml
 
 # Animation export (per-step frames → MP4)
-LOCATION=pobiedziska make pobiedziska-frames
+make run CONFIG=config/export/pobiedziska-frames.yml
 
-# Dynamic budget mode (formula: base + per_capita × pop + per_passenger × ridership)
-BUS_BUDGET_BASE=80000 BUS_BUDGET_PER_CAPITA=15 make export
+# Legacy ENV-based fallback (defaults to export task)
+LOCATION=strzelno make run
 
-# Run tests (~60k assertions)
+# Run tests (~66k assertions)
 make test
 
 # Format code (JuliaFormatter)
 make format
-make format-check    # CI-friendly: exit 1 if unformatted
 
 # Static analysis (JET.jl — type stability + error detection)
 make lint
-make lint-quick      # type stability only (faster)
 
 # Clean cached data
 make clean
 ```
 
+The `task` field in each scenario YAML determines what runs (`export`, `dashboard`, `sweep`, `carfree`, `compare`). If omitted, the task is inferred from the config directory name.
+
 ## Adding a New Location
 
-1. Create `config/<key>.yml`:
+1. Create `locations/<key>.yml`:
    ```yaml
    name: Town Name
    center_lat: 52.1234
@@ -127,7 +112,15 @@ make clean
        car_time_min: 35
    ```
 
-2. Run: `LOCATION=<key> make run`
+2. Create a scenario config in `config/export/<key>-baseline.yml`:
+   ```yaml
+   task: export
+   location: <key>
+   total_steps: 80
+   seed: 42
+   ```
+
+3. Run: `make run CONFIG=config/export/<key>-baseline.yml`
 
 The first run downloads and caches OSM data to `data/<key>*.json`.
 
@@ -159,13 +152,20 @@ Running `make export` produces a timestamped directory under `output/<location>/
 
 ```
 urban-growth/
-├── config/                    # Per-town YAML configs
+├── locations/                 # Per-town location YAML configs (coords, external cities)
+├── config/                    # Scenario YAML configs (task, overrides)
+│   ├── export/                #   Export tasks (maps, charts, reports, frames)
+│   ├── sweep/                 #   Budget sensitivity sweeps
+│   ├── analysis/              #   Car-free analysis
+│   └── dashboard/             #   Interactive dashboard
 ├── scripts/
-│   ├── run_simulation.jl      # Interactive GLMakie dashboard
-│   ├── run_export.jl          # Headless CairoMakie export pipeline
-│   ├── run_policy_compare.jl  # Side-by-side budget comparison
-│   ├── run_budget_sweep.jl    # Budget sensitivity analysis (with ENHANCED mode)
-│   ├── run_carfree_analysis.jl# Car-free society analysis (2-stage sweep)
+│   ├── run.jl                 # Unified runner — dispatches by scenario `task` field
+│   ├── tasks/                 # Task implementations (included by run.jl)
+│   │   ├── export.jl          #   Headless CairoMakie export pipeline
+│   │   ├── sweep.jl           #   Budget sensitivity analysis
+│   │   ├── carfree.jl         #   Car-free society analysis (2-stage sweep)
+│   │   ├── dashboard.jl       #   Interactive GLMakie dashboard
+│   │   └── compare.jl         #   Side-by-side budget comparison
 │   └── run_jet.jl             # JET.jl static analysis
 ├── src/
 │   ├── UrbanGrowth.jl         # Module definition and exports
@@ -186,12 +186,15 @@ urban-growth/
 │   │   ├── gpu_grid.jl        #   Metal.jl GPU acceleration
 │   │   ├── congestion.jl      #   BPR volume-delay model
 │   │   ├── land_dynamics.jl   #   Land use transitions
+│   │   ├── settlement.jl      #   Settlement model (capacity, weights, eligibility)
 │   │   ├── road_classifier.jl #   Road hierarchy from OSM tags
 │   │   ├── precompute.jl      #   Static spatial fields
 │   │   └── neighborhood.jl    #   Per-step neighborhood statistics
+│   │   └── construction.jl    #   Dynamic building construction
 │   ├── agents/                # Agent behavior
 │   │   ├── decisions.jl       #   Generalized cost mode choice
 │   │   ├── resident.jl        #   Satisfaction, relocation, commute
+│   │   ├── lifecycle.jl       #   Young/mature merge + promote
 │   │   └── business.jl        #   Revenue, hiring
 │   ├── transport/             # Transit system
 │   │   ├── commute.jl         #   OD matrix from commute patterns
@@ -203,7 +206,7 @@ urban-growth/
 │   ├── simulation/            # Simulation core
 │   │   ├── model_init.jl      #   Full initialization pipeline
 │   │   ├── step_functions.jl  #   Per-step agent and model updates
-│   │   └── collectors.jl      #   Metrics collection (28 tracked quantities)
+│   │   └── collectors.jl      #   Metrics collection (34 tracked quantities)
 │   ├── visualization/         # GLMakie interactive rendering
 │   │   ├── dashboard.jl       #   Main dashboard layout
 │   │   ├── map_view.jl        #   OSM base map
@@ -225,7 +228,7 @@ urban-growth/
 │       ├── base_layer.jl      #   Shared map base layer
 │       └── raster_utils.jl    #   Gaussian smoothing utilities
 ├── test/
-│   └── runtests.jl            # ~60,000 assertions
+│   └── runtests.jl            # ~66,000 assertions
 ├── .JuliaFormatter.toml       # Code formatting config
 ├── Makefile
 └── Project.toml

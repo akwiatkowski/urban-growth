@@ -1,2 +1,7 @@
 [tools]
 julia = "1.12.4"
+
+[env]
+# Enable multi-threading for Julia (walking sheds, future parallel ops).
+# "auto" uses all available cores (14 on M4 Pro).
+JULIA_NUM_THREADS = "auto"

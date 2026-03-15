@@ -499,6 +499,157 @@ All sub-features (A-F) implemented. Tests: 74,440 passing.
 
 ---
 
+## Unified Runner ✅
+
+Consolidated 5 separate scripts (`run_simulation.jl`, `run_export.jl`, `run_policy_compare.jl`,
+`run_budget_sweep.jl`, `run_carfree_analysis.jl`) into a single entry point `scripts/run.jl` that
+dispatches to task-specific functions in `scripts/tasks/`.
+
+- [x] `scripts/run.jl` — unified dispatcher, reads scenario YAML, loads correct Makie backend
+- [x] `scripts/tasks/{export,sweep,carfree,dashboard,compare}.jl` — extracted task functions
+- [x] Conditional `@eval using CairoMakie/GLMakie` based on task type (only one backend per process)
+- [x] Task inferred from YAML `task` field or config directory name (`_infer_task()`)
+- [x] Legacy ENV var fallback when no config path provided
+- [x] Makefile simplified to single `run` target: `make run CONFIG=...`
+- [x] All scenario YAMLs updated with `task` field
+- [x] Deleted 5 old scripts
+
+---
+
+## Phase 16: Settlement Model & Growth-Transport Decoupling ✅
+
+Replaced uniform random growth with a weighted settlement model grounded in Polish urban economics.
+Cell capacity derived from OSM building stock, 7-factor softmax attractiveness weights.
+
+### 16A: Config & Struct Changes ✅
+- [x] ~30 new SimConfig fields: capacity, settlement weights, transport mode, density comfort
+- [x] `capacity::Int` field added to LandParcel with updated constructors
+- [x] `apply_overrides!` fix: `convert(Symbol, "growth")` → `Symbol(value)`
+- [x] `transport_mode::Symbol = :full` for growth-transport decoupling
+
+### 16B: Settlement Module ✅
+- [x] `src/world/settlement.jl` — pure functions, no model dependency
+- [x] `compute_cell_capacity(parcel, cfg)` — building area / 35 m²/person (GUS 2021), distance fallback
+- [x] `initialize_capacities!(grid, cfg)` + `update_capacities!(grid, cfg)` — capacity lifecycle
+- [x] `compute_eligible_cells(grid, cfg)` — residential/shop with remaining capacity + road access
+- [x] `compute_settlement_weights(grid, cfg, ...)` — 7-factor softmax attractiveness
+- [x] Factors: service, transit quality, green access, centrality, road access, crowding penalty, price
+
+### 16C: Step Integration ✅
+- [x] Settlement caching: eligible cells + weights recomputed each step after land transitions
+- [x] Weighted growth: `sample_weighted` replaces uniform random placement
+- [x] Transport gating: `cfg.transport_mode == :full` gates MILP optimizer
+- [x] Capacity tracking: cells removed from sampling when full
+
+### 16D: Capacity on Land Transitions ✅
+- [x] New RESIDENTIAL/SHOP cells get capacity from `compute_cell_capacity`
+
+### 16E: Model Init ✅
+- [x] `settlement_eligible` and `settlement_weights` model properties
+- [x] `initialize_capacities!` called after `precompute_static_fields!`
+- [x] Capacity-aware placement in `place_residents!`
+
+### 16G: Tests ✅
+- [x] 9 test sets: capacity computation, settlement weights, park-density, capacity growth,
+      school distance, config defaults, Symbol conversion, eligible cells, integration metrics
+
+### 16H: Metrics ✅
+- [x] `capacity_utilization` and `eligible_cells` tracked in metrics history
+
+### Satisfaction & Relocation Improvements ✅
+- [x] Density comfort in satisfaction: occupancy-based, parks soften crowding (McCord et al. 2014)
+- [x] `w_density` weight in utility function
+- [x] Settlement-weighted relocation with work proximity bonus (replaces 10-random-sample)
+
+---
+
+## Phase 18: Organic Growth — Young/Mature Agents + Construction ✅
+
+Replaced weight inflation with a two-pool agent lifecycle (young/mature) and dynamic construction.
+The city visibly expands on density maps with new buildings appearing near existing settlements and roads.
+
+### 18A: Agent Struct + Config ✅
+- [x] `maturity` (:young/:mature), `settled_step`, `location_preference` fields on Resident
+- [x] `max_mature`, `max_young`, `merge_interval`, `min_maturation_steps` config fields
+- [x] All `add_agent!` calls updated in tests and source
+
+### 18B: Construction System ✅
+- [x] `src/world/construction.jl` — `find_construction_sites`, `execute_construction!`
+- [x] Reference capacity from neighboring buildings, FARMLAND/VACANT → RESIDENTIAL transition
+- [x] `ConstructionEvent` struct logged for JSON export
+
+### 18C: Agent Lifecycle ✅
+- [x] `src/agents/lifecycle.jl` — `merge_similar_agents!`, `promote_young_agents!`
+- [x] Tiered merge system (mode-only → income-tolerant → aggressive) prevents growth stalls
+- [x] FIFO promotion: oldest settled young agents promote first when mature pool has room
+
+### 18D: New Growth Flow ✅
+- [x] Two-pool lifecycle replaces weight inflation (weights stable, no exponential explosion)
+- [x] Overcrowding → spawn young → settle → construct if needed → promote → GC merge
+- [x] Preference diversity: 30% urban / 50% suburban / 20% village
+
+### 18E: Preference-Adjusted Settlement Weights ✅
+- [x] `adjust_weights_for_preference!` — urban/suburban/village multipliers on base weights
+
+### 18F: Metrics + Export ✅
+- [x] `young_agents`, `mature_agents`, `constructions`, `merges` in metrics history
+- [x] Construction events + agent pool counts in JSON sidecar
+
+Tests: 65,856 pass.
+
+---
+
+## Phase 19: Growth Corridors + Stop Naming ✅
+
+Policy-driven bus routes connecting growing villages to town center/train stations.
+Improved stop naming with concise Polish institution abbreviation rules.
+
+### Stop Naming ✅
+- [x] `_shorten_stop_name` — 7 rules: schools ("Szkoła Podstawowa 6"), churches ("Kościół <place>"),
+      kindergartens ("Przedszkole <nickname>"), hospitals, Zespół Szkół, 30-char hard limit
+- [x] Cardinal direction resolution for fallback codes ("R-S14" → "Szczecinek N3")
+- [x] `_cardinal_direction` computes N/NE/E/SE/S/SW/W/NW from bearing to center
+- [x] `_nearest_place_name` with `max_km` limit (2.0km for code resolution)
+
+### Growth Corridor System ✅
+- [x] `:corridor` route type with separate budget (default 25% of total)
+- [x] `_find_corridor_candidates` — scans for uncovered population clusters (>1km from transit, pop ≥ 50)
+- [x] `_find_nearest_hub` — prefers train stations, falls back to town center
+- [x] `_update_corridor_routes!` — 3-phase lifecycle: graduate → conservative removal → create
+- [x] No probation period — corridors are a public service commitment
+- [x] Max 2 corridor routes at a time
+- [x] Budget partitioning: regular routes get `(1 - corridor_budget_fraction)` in MILP + evolution
+- [x] Corridor protection: skipped in remove_dead, modify, merge_short, optimize_frequencies
+- [x] Dynamic budget enabled by default: `bus_budget_dynamic = true`
+- [x] Population history tracking for growth trend detection
+
+### Config ✅
+- [x] `corridor_budget_fraction = 0.25`, `max_corridor_routes = 2`
+- [x] `corridor_min_population = 50`, `corridor_growth_lookback = 8`
+- [x] `corridor_graduation_ridership = 50.0`, `corridor_coverage_radius_m = 1000.0`
+
+### Export ✅
+- [x] Budget breakdown in JSON: total, regular, regular_used, corridor_reserved, corridor_used
+- [x] Corridor route details: id, name, target_village, ridership, stops, distance_km
+
+Tests: 65,862 pass.
+
+---
+
+## Bugfix: Boarding Counter Timing ✅
+
+Fixed boarding counters showing 0.0 in JSON export — counters were reset before export ran.
+
+- [x] Added `export_boardings`/`export_alightings` snapshot fields to BusStop
+- [x] Snapshot taken before counter reset in `urban_model_step!`
+- [x] All 7 export locations read snapshot fields
+- [x] Corridor route IDs use monotonic counter (avoid collision on reuse)
+- [x] Growth check aggregates 5×5 neighborhood (not single cell)
+- [x] Unicode truncation uses `first()` for correct character counting
+- [x] Depopulated cells tracked and cleaned in pop_hist
+
+---
+
 ## Future — Agent Demographics + Dynamic Work Assignment
 
 Deferred to a future iteration. See PLAN.md for details.

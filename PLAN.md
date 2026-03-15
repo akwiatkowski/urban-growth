@@ -3,18 +3,10 @@
 
 # Urban Growth ABM v2 — Active Plan
 
-## Phase 18: Organic Growth — Young/Mature Agents + Construction ✅
-
-**Completed 2026-03-15.** All 6 sub-phases implemented:
-- **18A** ✅ Agent struct + config changes (maturity, settled_step, location_preference)
-- **18B** ✅ Construction system (find_construction_sites, execute_construction!)
-- **18C** ✅ Agent lifecycle (merge_similar_agents!, promote_young_agents!)
-- **18D** ✅ New growth flow (two-pool lifecycle replaces weight inflation)
-- **18E** ✅ Preference-adjusted settlement weights (urban/suburban/village)
-- **18F** ✅ Metrics + JSON export (construction events, agent pool counts)
-- **18G** ✅ Verified: all weight-dependent code still works (weights stable, no changes needed)
-
-Tests: 65,856 pass. No regressions.
+## Phase 18: Organic Growth ✅ → DONE.md
+## Phase 19: Growth Corridors + Stop Naming ✅ → DONE.md
+## Bugfix: Boarding Counter Timing ✅ → DONE.md
+## Route Deduplication ✅ (7 fixes across 3 files, all 55,382 tests pass)
 
 ---
 
