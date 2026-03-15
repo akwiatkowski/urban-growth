@@ -291,7 +291,7 @@ All markers use transit blue: fill RGBAf(0.2, 0.4, 0.8, 0.9),
 stroke RGBAf(0.1, 0.2, 0.5, 0.95).
 """
 function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, scale::Float64)
-    fill_color = RGBAf(0.2, 0.4, 0.8, 0.9)
+    fill_color = RGBAf(1.0, 1.0, 1.0, 0.95)        # white fill for all stops
     stroke_color = RGBAf(0.1, 0.2, 0.5, 0.95)
 
     # Count routes per stop node_id
@@ -348,11 +348,11 @@ function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, 
         end
         isempty(lons_t) && continue
         ms = if tier == 3
-            12 * scale
+            16 * scale     # +30%: 12 → 16
         elseif tier == 2
-            8 * scale
+            10 * scale     # +30%: 8 → 10
         else
-            4 * scale
+            5 * scale      # +30%: 4 → 5
         end
         scatter!(ax, lons_t, lats_t;
             color=fill_color, markersize=ms, marker=:circle,
@@ -370,7 +370,7 @@ function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, 
     end
     if !isempty(term_lons)
         scatter!(ax, term_lons, term_lats;
-            color=fill_color, markersize=6*scale, marker=:utriangle,
+            color=fill_color, markersize=8*scale, marker=:utriangle,
             strokecolor=stroke_color, strokewidth=1.0*scale)
     end
 
@@ -378,7 +378,7 @@ function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, 
     if !isempty(train_station_coords)
         scatter!(ax, [c[1] for c in train_station_coords],
                      [c[2] for c in train_station_coords];
-            color=fill_color, markersize=8*scale, marker=:rect,
+            color=fill_color, markersize=10*scale, marker=:rect,
             strokecolor=stroke_color, strokewidth=1.2*scale)
     end
 end
