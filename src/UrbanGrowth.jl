@@ -37,6 +37,7 @@ include("world/congestion.jl")
 include("world/land_dynamics.jl")
 include("world/settlement.jl")
 include("world/construction.jl")
+include("world/municipal_budget.jl")
 include("world/gpu_grid.jl")
 
 # Agent behaviors (depends on types + world)
@@ -76,6 +77,8 @@ export compute_stop_metrics, all_unique_stops
 export expand_path_geometry
 export collect_metrics!
 export ConstructionEvent, find_construction_sites, execute_construction!
+export detect_commercial_demand, execute_commercial_construction!
+export compute_municipal_revenue, update_transit_budget!
 export merge_similar_agents!, promote_young_agents!
 export adjust_weights_for_preference!
 export compute_cell_capacity, compute_settlement_weights, compute_eligible_cells

@@ -261,7 +261,7 @@ function run_carfree_task(cfg::Union{SimConfig,Nothing}, scenario::Dict)
     for (i, (name, impact)) in enumerate(sorted_params)
         barplot!(ax_tornado, [i], [impact],
             direction = :x, color = colors[mod1(i, length(colors))],
-            bar_labels = :values, label_formatter = x -> "$(round(x, digits=1))%")
+            bar_labels = ["$(round(impact, digits=1))%"])
     end
 
     save(joinpath(output_dir, "tornado.svg"), fig1)

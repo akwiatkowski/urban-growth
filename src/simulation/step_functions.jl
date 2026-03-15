@@ -271,8 +271,9 @@ function urban_model_step!(model)
     for _ in 1:n_to_spawn
         home = nothing
 
-        # Assign location preference early (used for settlement weight adjustment)
-        pref = _random_location_preference(rng)
+        # Assign household type and location preference (type-conditioned)
+        ht = _random_household_type(rng, cfg)
+        pref = _random_location_preference(rng, ht)
 
         # Try settlement-eligible cells first, with preference-adjusted weights
         if !isempty(local_eligible) && !isempty(local_weights)
@@ -343,7 +344,8 @@ function urban_model_step!(model)
             weight = 1.0,
             maturity = :young,
             settled_step = model.step_count,
-            location_preference = pref
+            location_preference = pref,
+            household_type = ht
         )
         compute_commute_distance!(model, agent)
         grid.parcels[home...].population += 1
@@ -433,6 +435,26 @@ function urban_model_step!(model)
     end
 
     timings[:growth] = _dt(t)
+
+    # ── Commercial construction (Phase 20A) ──────────────────────────────
+    # Check for underserved population clusters and build SHOP cells.
+    # Runs every commercial_check_interval steps (same cadence as route optimization).
+    model.commercial_constructions_this_step = 0
+    if model.step_count % cfg.commercial_check_interval == 0
+        t = _t0()
+        commercial_candidates = detect_commercial_demand(grid, cfg)
+        n_commercial = min(length(commercial_candidates), cfg.commercial_max_per_step)
+        for i in 1:n_commercial
+            cell, tier = commercial_candidates[i]
+            event = execute_commercial_construction!(grid, cfg, cell, tier, model.step_count)
+            push!(model.construction_events, event)
+            model.commercial_constructions_this_step += 1
+        end
+        if n_commercial > 0
+            rebuild_cell_caches!(model)  # updates model.work_cells with new SHOP cells
+        end
+        timings[:commercial] = _dt(t)
+    end
 
     # Collect metrics
     t = _t0()

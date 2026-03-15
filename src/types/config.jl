@@ -222,6 +222,23 @@ Base.@kwdef mutable struct SimConfig
     corridor_graduation_ridership::Float64 = 50.0 # daily ridership to graduate corridor → regular route
     corridor_coverage_radius_m::Float64 = 1000.0  # cells within this radius of a stop are "covered"
 
+    # ── Commercial construction (Phase 20A) ──────────────────────────────
+    #
+    # When population clusters lack local shops, trigger SHOP construction.
+    # Follows the Polish village pattern: first sklep spożywczy appears once
+    # ~80 people have settled, then larger retail as density grows.
+    commercial_trigger_population::Int = 80        # cluster pop needed to trigger shop
+    commercial_trigger_shop_distance_cells::Int = 8  # ~400m — min gap to nearest existing SHOP
+    commercial_cluster_radius_cells::Int = 6       # ~300m — radius for pop aggregation
+    commercial_check_interval::Int = 2             # check every 2 steps (semi-annually)
+    commercial_max_per_step::Int = 2               # max shops built per step
+    commercial_jobs_village::Int = 5               # sklep spożywczy
+    commercial_jobs_suburban::Int = 15             # mixed retail strip
+    commercial_jobs_center::Int = 30               # full commercial
+    commercial_area_village_m2::Float64 = 150.0    # small village shop footprint
+    commercial_area_suburban_m2::Float64 = 400.0   # suburban retail strip
+    commercial_area_center_m2::Float64 = 800.0     # town center commercial
+
     # ── Route diversity constraints ──────────────────────────────────────
     #
     # Prevents near-duplicate routes that waste budget. Two metrics:
@@ -230,6 +247,18 @@ Base.@kwdef mutable struct SimConfig
     #   (containment-based — flags a short feeder sharing 80% of a long loop)
     max_route_jaccard::Float64 = 0.35       # Jaccard stop similarity → MILP mutual exclusion
     max_path_overlap::Float64 = 0.4         # Szymkiewicz-Simpson path edge overlap → mutual exclusion
+
+    # ── Municipal budget (Phase 20B) ──────────────────────────────────────
+    #
+    # Property-tax-based municipal revenue replaces the simple dynamic budget.
+    # Creates feedback: transit → higher land values → more tax → more transit.
+    # Calibrated to Polish gmina data (GUS 2022, gmina Pobiedziska ~20k pop).
+    municipal_budget_enabled::Bool = false            # opt-in (preserves existing behavior)
+    property_tax_rate::Float64 = 0.0015              # 0.15% of assessed value/m² (property tax + PIT share)
+    income_tax_per_capita::Float64 = 150.0           # PLN/year PIT share to gmina
+    transit_budget_fraction::Float64 = 0.10          # Polish gminas spend 8-15% on transport
+    transit_budget_min::Float64 = 50_000.0           # floor: min viable transit budget (PLN)
+    transit_budget_max::Float64 = 2_000_000.0        # ceiling: prevents runaway feedback
 
     # ── Settlement model (Phase 16) ────────────────────────────────────────
     #
@@ -365,6 +394,26 @@ Base.@kwdef mutable struct SimConfig
     #   Energy Conversion & Management 80:509-524. Confirmed by UTK Poland 2023:
     #   EN76 Impuls ~4 kWh/km ÷ 80 avg passengers
     energy_train::Float64 = 0.05
+
+    # ── Agent demographics (Phase 20C/D) ──────────────────────────────────
+    #
+    # Four household types with different shares, cycling willingness, and
+    # relocation rates. Creates realistic heterogeneity: families need schools,
+    # retirees can't cycle, young professionals prefer urban living.
+    demo_share_young_professional::Float64 = 0.25
+    demo_share_family::Float64 = 0.35
+    demo_share_couple::Float64 = 0.20
+    demo_share_retiree::Float64 = 0.20
+    # Type-specific cycling willingness (fraction willing to cycle)
+    demo_cycle_pref_young_professional::Float64 = 0.60
+    demo_cycle_pref_family::Float64 = 0.15
+    demo_cycle_pref_couple::Float64 = 0.30
+    demo_cycle_pref_retiree::Float64 = 0.0   # retirees cannot cycle
+    # Type-specific relocation rates (max fraction per step)
+    demo_reloc_rate_young_professional::Float64 = 0.20   # high mobility
+    demo_reloc_rate_family::Float64 = 0.05               # very stable
+    demo_reloc_rate_couple::Float64 = 0.10               # moderate
+    demo_reloc_rate_retiree::Float64 = 0.03              # very low
 
     # ── Congestion feedback (Phase 12A) ──────────────────────────────────
     #

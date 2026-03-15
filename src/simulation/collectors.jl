@@ -153,21 +153,49 @@ function collect_metrics!(model)
     push!(history[:capacity_utilization], UrbanGrowth._capacity_utilization(grid))
     push!(history[:eligible_cells], Float64(length(model.settlement_eligible)))
 
-    # Organic growth lifecycle metrics (Phase 18)
+    # Organic growth lifecycle metrics (Phase 18) + demographics (Phase 20C)
     n_young = 0
     n_mature_count = 0
+    n_yp = 0.0; n_fam = 0.0; n_cpl = 0.0; n_ret = 0.0
     for a in allagents(model)
         a isa Resident || continue
+        w = a.weight
         if a.maturity == :young
             n_young += 1
         else
             n_mature_count += 1
         end
+        # Household type demographics (weighted)
+        ht = a.household_type
+        if ht == :young_professional
+            n_yp += w
+        elseif ht == :family
+            n_fam += w
+        elseif ht == :couple
+            n_cpl += w
+        elseif ht == :retiree
+            n_ret += w
+        end
     end
     push!(history[:young_agents], Float64(n_young))
     push!(history[:mature_agents], Float64(n_mature_count))
+
+    # Demographic counts (Phase 20C)
+    push!(history[:demo_young_professional], n_yp)
+    push!(history[:demo_family], n_fam)
+    push!(history[:demo_couple], n_cpl)
+    push!(history[:demo_retiree], n_ret)
     push!(history[:constructions], Float64(model.constructions_this_step))
     push!(history[:merges], Float64(model.merges_this_step))
+
+    # Commercial construction count (Phase 20A)
+    push!(history[:commercial_constructions], Float64(model.commercial_constructions_this_step))
+
+    # Municipal budget metrics (Phase 20B)
+    push!(history[:municipal_revenue], Float64(model.municipal_revenue))
+    push!(history[:municipal_property_tax], Float64(model.municipal_property_tax))
+    push!(history[:municipal_income_tax], Float64(model.municipal_income_tax))
+    push!(history[:transit_budget_computed], Float64(cfg.bus_budget))
 
     # ── Per-cell population snapshot for growth corridor detection ────────
     # Records population every `bus_reoptimize_interval` steps to detect

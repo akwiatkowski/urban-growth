@@ -54,8 +54,10 @@ function choose_commute_mode!(model, agent::Resident)
     gc_walk = walk_feasible ? vot * walk_time : Inf  # zero monetary cost
 
     # ── Cycle ───────────────────────────────────────────────────────────────
+    # Phase 20D: type-specific cycling preference (retirees 0%, young pro 60%, etc.)
     cycle_time = (d_km / cfg.cycle_speed_kmh) * 60.0
-    cycle_feasible = cycle_time < cfg.cycle_max_min && _is_cyclist(agent, cfg.cycle_preference)
+    cycle_pref = _type_cycle_preference(agent, cfg)
+    cycle_feasible = cycle_time < cfg.cycle_max_min && _is_cyclist(agent, cycle_pref)
     gc_cycle = cycle_feasible ? vot * cycle_time + cfg.cycle_cost_per_km * d_km * 2.0 : Inf
 
     # ── Bus ─────────────────────────────────────────────────────────────────
@@ -186,9 +188,33 @@ end
 Deterministic check whether an agent is willing to cycle.
 Uses a hash of the agent ID so the decision is stable across steps
 (an agent doesn't flip between cycling and driving each quarter).
+
+Phase 20D: type-specific cycling rates override the global preference.
+Retirees cannot cycle (0%), young professionals cycle at 60%, etc.
 """
 function _is_cyclist(agent::Resident, preference::Float64)
     # Simple deterministic hash: agent ID modulo 1000 / 1000
     frac = (agent.id % 1000) / 1000.0
     return frac < preference
+end
+
+"""
+    _type_cycle_preference(agent::Resident, cfg::SimConfig) -> Float64
+
+Return the cycling willingness threshold for this agent's household type.
+Falls back to global `cycle_preference` for unknown types.
+"""
+function _type_cycle_preference(agent::Resident, cfg::SimConfig)::Float64
+    ht = agent.household_type
+    if ht == :young_professional
+        return cfg.demo_cycle_pref_young_professional
+    elseif ht == :family
+        return cfg.demo_cycle_pref_family
+    elseif ht == :couple
+        return cfg.demo_cycle_pref_couple
+    elseif ht == :retiree
+        return cfg.demo_cycle_pref_retiree
+    else
+        return cfg.cycle_preference
+    end
 end

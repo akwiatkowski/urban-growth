@@ -108,6 +108,18 @@ function export_json(model, output_dir)
         ),
         "avg_satisfaction" => n_steps > 0 ? history[:avg_satisfaction][end] : 0.0,
         "sprawl_index" => n_steps > 0 ? history[:sprawl_index][end] : 0.0,
+        "demographics" => Dict(
+            "young_professional" => n_steps > 0 && haskey(history, :demo_young_professional) ? history[:demo_young_professional][end] : 0.0,
+            "family" => n_steps > 0 && haskey(history, :demo_family) ? history[:demo_family][end] : 0.0,
+            "couple" => n_steps > 0 && haskey(history, :demo_couple) ? history[:demo_couple][end] : 0.0,
+            "retiree" => n_steps > 0 && haskey(history, :demo_retiree) ? history[:demo_retiree][end] : 0.0,
+        ),
+        "municipal" => Dict(
+            "revenue" => n_steps > 0 && haskey(history, :municipal_revenue) ? history[:municipal_revenue][end] : 0.0,
+            "property_tax" => n_steps > 0 && haskey(history, :municipal_property_tax) ? history[:municipal_property_tax][end] : 0.0,
+            "income_tax" => n_steps > 0 && haskey(history, :municipal_income_tax) ? history[:municipal_income_tax][end] : 0.0,
+            "transit_budget" => n_steps > 0 && haskey(history, :transit_budget_computed) ? history[:transit_budget_computed][end] : 0.0,
+        ),
     )
 
     # Transit details — Phase 14F F1: rich route data with per-stop ridership + walking shed stats

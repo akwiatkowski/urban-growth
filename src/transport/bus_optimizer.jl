@@ -29,6 +29,13 @@ function compute_dynamic_budget!(model)
     cfg = model.config
     cfg.bus_budget_dynamic || return
 
+    # Municipal budget model (Phase 20B) — tax-based transit funding.
+    # Takes priority over the simple per-capita formula when enabled.
+    if cfg.municipal_budget_enabled
+        update_transit_budget!(model)
+        return
+    end
+
     # Grid population: sum of all parcel populations (from OSM building data)
     grid = model.zone_grid
     pop = sum(grid.parcels[r, c].population for r in 1:grid.rows, c in 1:grid.cols)

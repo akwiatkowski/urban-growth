@@ -343,9 +343,10 @@ function _do_merge!(a1::Resident, a2::Resident)
     a1.satisfaction = (a1.satisfaction * w1 + a2.satisfaction * w2) / total_w
     a1.years_at_location = max(a1.years_at_location, a2.years_at_location)
 
-    # Survivor keeps the heavier agent's commute mode
+    # Survivor keeps the heavier agent's commute mode and household type
     if w2 > w1
         a1.commute_mode = a2.commute_mode
+        a1.household_type = a2.household_type
     end
 end
 

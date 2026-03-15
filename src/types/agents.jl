@@ -21,6 +21,9 @@ using Agents
     maturity::Symbol             # :young (growth frontier) or :mature (stable population)
     settled_step::Int            # step when agent was created/placed (for FIFO promotion)
     location_preference::Symbol  # :urban, :suburban, :village — affects settlement weight
+
+    # ── Phase 20C: Agent demographics ────────────────────────────────────
+    household_type::Symbol       # :young_professional, :family, :couple, :retiree
 end
 
 @agent struct Business(OSMAgent)

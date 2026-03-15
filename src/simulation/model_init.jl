@@ -6,17 +6,55 @@ using Agents
 using Random
 
 """
-    _random_location_preference(rng) -> Symbol
+    _random_household_type(rng, cfg) -> Symbol
 
-Assign a location preference to an agent based on population distribution:
-  - 30% :urban (prefer centrality + services)
-  - 50% :suburban (neutral baseline)
-  - 20% :village (prefer green space + low density)
-
-These fractions reflect typical Polish peri-urban settlement patterns.
-Source: GUS 2021 — ~30% of gmina population in town center, ~50% suburban,
-~20% in surrounding villages.
+Assign a household type using cumulative distribution from config shares.
+Four types: young_professional (25%), family (35%), couple (20%), retiree (20%).
 """
+function _random_household_type(rng, cfg::SimConfig)::Symbol
+    r = rand(rng)
+    c1 = cfg.demo_share_young_professional
+    c2 = c1 + cfg.demo_share_family
+    c3 = c2 + cfg.demo_share_couple
+    if r < c1
+        return :young_professional
+    elseif r < c2
+        return :family
+    elseif r < c3
+        return :couple
+    else
+        return :retiree
+    end
+end
+
+"""
+    _random_location_preference(rng, household_type) -> Symbol
+
+Assign location preference conditioned on household type.
+Young professionals prefer urban, families prefer suburban/village,
+retirees prefer village (quiet, green).
+
+| Type               | Urban | Suburban | Village |
+|--------------------|-------|----------|---------|
+| young_professional | 60%   | 30%     | 10%     |
+| family             | 10%   | 50%     | 40%     |
+| couple             | 30%   | 50%     | 20%     |
+| retiree            | 15%   | 35%     | 50%     |
+"""
+function _random_location_preference(rng, household_type::Symbol)
+    r = rand(rng)
+    if household_type == :young_professional
+        return r < 0.60 ? :urban : r < 0.90 ? :suburban : :village
+    elseif household_type == :family
+        return r < 0.10 ? :urban : r < 0.60 ? :suburban : :village
+    elseif household_type == :retiree
+        return r < 0.15 ? :urban : r < 0.50 ? :suburban : :village
+    else  # :couple (baseline)
+        return r < 0.30 ? :urban : r < 0.80 ? :suburban : :village
+    end
+end
+
+# Legacy overload for backward compatibility (uses flat distribution)
 function _random_location_preference(rng)
     r = rand(rng)
     if r < 0.3
@@ -111,6 +149,10 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :construction_events => ConstructionEvent[],  # cumulative log of all construction events
             :constructions_this_step => 0,               # counter reset each step
             :merges_this_step => 0,                      # counter reset each step
+            :commercial_constructions_this_step => 0,    # SHOP constructions this step (Phase 20A)
+            :municipal_revenue => 0.0,                   # annual municipal revenue (Phase 20B)
+            :municipal_property_tax => 0.0,              # annual property tax component
+            :municipal_income_tax => 0.0,                # annual income tax component
             :merge_pressure_steps => 0,                  # consecutive steps at ≥80% pool pressure
             :population_history => Dict{Tuple{Int,Int}, Vector{Int}}(),  # per-cell population snapshots for growth trend detection
             :metrics_history => Dict{Symbol, Vector{Float64}}(
@@ -146,6 +188,15 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                 :mature_agents => Float64[],           # count of mature agents (Phase 18)
                 :constructions => Float64[],           # construction events this step (Phase 18)
                 :merges => Float64[],                  # agent merges this step (Phase 18)
+                :commercial_constructions => Float64[],  # SHOP constructions this step (Phase 20A)
+                :municipal_revenue => Float64[],         # annual municipal revenue (Phase 20B)
+                :municipal_property_tax => Float64[],    # annual property tax (Phase 20B)
+                :municipal_income_tax => Float64[],      # annual income tax (Phase 20B)
+                :transit_budget_computed => Float64[],    # computed transit budget (Phase 20B)
+                :demo_young_professional => Float64[],   # household type counts (Phase 20C)
+                :demo_family => Float64[],
+                :demo_couple => Float64[],
+                :demo_retiree => Float64[],
             ),
         )
     )
@@ -344,6 +395,7 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
         @warn "No residential zones found, placing agents randomly"
         for _ in 1:cfg.initial_residents
             pos = random_position(model)
+            ht = _random_household_type(rng, cfg)
             add_agent!(pos, Resident, model;
                 income = 3000.0 + 4000.0 * rand(rng),
                 home_zone = (1, 1),
@@ -357,7 +409,8 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
                 weight = weight,
                 maturity = :mature,
                 settled_step = 0,
-                location_preference = _random_location_preference(rng)
+                location_preference = _random_location_preference(rng, ht),
+                household_type = ht
             )
         end
         return
@@ -418,6 +471,7 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
 
         income = 2500.0 + 5000.0 * rand(rng)
         pos = random_position(model)
+        ht = _random_household_type(rng, cfg)
 
         add_agent!(pos, Resident, model;
             income = income,
@@ -432,7 +486,8 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
             weight = weight,
             maturity = :mature,
             settled_step = 0,
-            location_preference = _random_location_preference(rng)
+            location_preference = _random_location_preference(rng, ht),
+            household_type = ht
         )
 
         grid.parcels[home...].population += pop_delta

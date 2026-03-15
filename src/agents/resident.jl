@@ -188,7 +188,9 @@ function compute_satisfaction(model, agent::Resident)
     service_access = home.nearby_service_frac
 
     # School proximity (opt-in via w_school > 0, pre-computed in Phase 12C)
-    school_util = cfg.w_school > 0.0 ? home.school_proximity : 0.0
+    # Phase 20D: families always use school proximity (w=0.15) even if global w_school=0
+    school_weight = agent.household_type == :family ? max(cfg.w_school, 0.15) : cfg.w_school
+    school_util = school_weight > 0.0 ? home.school_proximity : 0.0
 
     # Density comfort: high occupancy reduces satisfaction (Phase 16)
     # Parks near home soften the crowding discomfort (McCord et al. 2014)
@@ -199,17 +201,25 @@ function compute_satisfaction(model, agent::Resident)
     end
 
     # Compute weighted utility — renormalize weights including w_density
+    # Phase 20D: use type-specific school_weight for families
     w_total = cfg.w_commute + cfg.w_rent + cfg.w_green + cfg.w_service +
-              cfg.w_school + cfg.w_density
+              school_weight + cfg.w_density
     if w_total > 0.0
         U = (cfg.w_commute * commute_util +
              cfg.w_rent * rent_util +
              cfg.w_green * green_access +
              cfg.w_service * service_access +
-             cfg.w_school * school_util +
+             school_weight * school_util +
              cfg.w_density * density_comfort) / w_total
     else
         U = 0.5
+    end
+
+    # Phase 20D: Retiree walkability bonus — transit, green space, and services
+    # matter more for retirees who don't drive. Applied as a small additive bonus.
+    if agent.household_type == :retiree
+        walkability = home.transit_score * 0.5 + green_access * 0.3 + service_access * 0.2
+        U += 0.10 * walkability
     end
 
     return clamp(U, 0.0, 1.0)
@@ -246,7 +256,10 @@ function maybe_relocate!(model, agent::Resident)
 
     agent.satisfaction > cfg.satisfaction_threshold && return
     agent.years_at_location < 2 && return
-    rand() > cfg.relocation_rate && return
+
+    # Phase 20D: type-specific relocation rates (families very stable, young pro mobile)
+    reloc_rate = _type_relocation_rate(agent, cfg)
+    rand() > reloc_rate && return
 
     grid = model.zone_grid
     rng_reloc = abmrng(model)
@@ -332,6 +345,27 @@ function maybe_relocate!(model, agent::Resident)
         if new_parcel.nearest_node > 0
             move_agent!(agent, OSM.nearest_road((new_parcel.center_lat, new_parcel.center_lon), model), model)
         end
+    end
+end
+
+"""
+    _type_relocation_rate(agent::Resident, cfg::SimConfig) -> Float64
+
+Type-specific relocation rate. Families relocate rarely (stable schools/community),
+young professionals move often (career-driven).
+"""
+function _type_relocation_rate(agent::Resident, cfg::SimConfig)::Float64
+    ht = agent.household_type
+    if ht == :young_professional
+        return cfg.demo_reloc_rate_young_professional
+    elseif ht == :family
+        return cfg.demo_reloc_rate_family
+    elseif ht == :couple
+        return cfg.demo_reloc_rate_couple
+    elseif ht == :retiree
+        return cfg.demo_reloc_rate_retiree
+    else
+        return cfg.relocation_rate
     end
 end
 

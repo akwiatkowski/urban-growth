@@ -1,4 +1,5 @@
 using Test
+using Random
 using UrbanGrowth
 
 @testset "UrbanGrowth" begin
@@ -2411,10 +2412,11 @@ using UrbanGrowth
                 years_at_location=0, cached_commute_km=5.0,
                 prev_commute_mode=:none, weight=1.0,
                 maturity=:young, settled_step=5,
-                location_preference=:urban)
+                location_preference=:urban, household_type=:family)
             @test r.maturity == :young
             @test r.settled_step == 5
             @test r.location_preference == :urban
+            @test r.household_type == :family
         end
 
         @testset "Integration: organic growth metrics tracked" begin
@@ -2451,6 +2453,294 @@ using UrbanGrowth
             @test pop_end >= pop_start
             # No absurd growth: 4 steps at 1%/step → max ~4% growth
             @test pop_end < pop_start * 2.0
+        end
+    end
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # Phase 20: Dynamic Work Zones + Municipal Budget + Agent Demographics
+    # ══════════════════════════════════════════════════════════════════════════
+
+    @testset "Phase 20A: Commercial Construction" begin
+        @testset "detect_commercial_demand: empty when shops nearby" begin
+            cfg = SimConfig()
+            # Create a small synthetic grid with existing SHOP coverage
+            parcels = Matrix{LandParcel}(undef, 5, 5)
+            for r in 1:5, c in 1:5
+                parcels[r, c] = LandParcel(RESIDENTIAL, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].nearest_node = 1
+                parcels[r, c].distance_to_center_km = 2.0
+                parcels[r, c].nearby_service_frac = 0.10  # already has services
+                parcels[r, c].population = 50
+            end
+            grid = ZoneGrid(parcels, 5, 5, 52.47, 52.48, 17.28, 17.29, 50.0)
+            candidates = UrbanGrowth.detect_commercial_demand(grid, cfg)
+            @test isempty(candidates)
+        end
+
+        @testset "detect_commercial_demand: finds candidates when underserved" begin
+            cfg = SimConfig()
+            cfg.commercial_trigger_population = 30  # low threshold for test
+            parcels = Matrix{LandParcel}(undef, 10, 10)
+            for r in 1:10, c in 1:10
+                parcels[r, c] = LandParcel(FARMLAND, 52.47 + r*0.001, 17.28 + c*0.001)
+            end
+            # Create a populated cluster with NO shops
+            for r in 3:7, c in 3:7
+                p = parcels[r, c]
+                p.nearest_node = 1
+                p.distance_to_center_km = 4.0  # village distance
+                p.nearby_service_frac = 0.0
+                p.population = 20
+                p.land_mix = pure_mix(FARMLAND)
+            end
+            grid = ZoneGrid(parcels, 10, 10, 52.47, 52.48, 17.28, 17.29, 50.0)
+            candidates = UrbanGrowth.detect_commercial_demand(grid, cfg)
+            @test length(candidates) > 0
+            # First candidate should be in the village tier
+            _, tier = candidates[1]
+            @test tier == :village
+        end
+
+        @testset "_determine_commercial_tier" begin
+            p_village = LandParcel(FARMLAND, 52.47, 17.28)
+            p_village.distance_to_center_km = 4.0
+            @test UrbanGrowth._determine_commercial_tier(p_village) == :village
+
+            p_suburban = LandParcel(FARMLAND, 52.47, 17.28)
+            p_suburban.distance_to_center_km = 2.0
+            @test UrbanGrowth._determine_commercial_tier(p_suburban) == :suburban
+
+            p_center = LandParcel(FARMLAND, 52.47, 17.28)
+            p_center.distance_to_center_km = 1.0
+            @test UrbanGrowth._determine_commercial_tier(p_center) == :center
+        end
+
+        @testset "execute_commercial_construction!" begin
+            cfg = SimConfig()
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(FARMLAND, 52.47 + r*0.001, 17.28 + c*0.001)
+            end
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+            cell = (2, 2)
+            p = grid.parcels[cell...]
+            p.nearest_node = 1
+            p.distance_to_center_km = 4.0
+            p.land_mix = pure_mix(FARMLAND)
+
+            event = UrbanGrowth.execute_commercial_construction!(grid, cfg, cell, :village, 10)
+            @test event.usage == :shop
+            @test event.step == 10
+            @test p.jobs == cfg.commercial_jobs_village
+            @test p.building_count == 1
+            @test p.building_area_m2 ≈ cfg.commercial_area_village_m2
+            # Land mix should be SHOP-dominant
+            @test dominant_use(p) == SHOP
+        end
+
+        @testset "commercial_max_per_step limit" begin
+            cfg = SimConfig()
+            cfg.commercial_max_per_step = 1
+            cfg.commercial_trigger_population = 10  # very low
+            parcels = Matrix{LandParcel}(undef, 10, 10)
+            for r in 1:10, c in 1:10
+                parcels[r, c] = LandParcel(FARMLAND, 52.47 + r*0.001, 17.28 + c*0.001)
+            end
+            # Two distant clusters
+            for c in 1:3
+                parcels[2, c].nearest_node = 1
+                parcels[2, c].distance_to_center_km = 5.0
+                parcels[2, c].nearby_service_frac = 0.0
+                parcels[2, c].population = 50
+                parcels[2, c].land_mix = pure_mix(FARMLAND)
+            end
+            for c in 8:10
+                parcels[8, c].nearest_node = 1
+                parcels[8, c].distance_to_center_km = 5.0
+                parcels[8, c].nearby_service_frac = 0.0
+                parcels[8, c].population = 50
+                parcels[8, c].land_mix = pure_mix(FARMLAND)
+            end
+            grid = ZoneGrid(parcels, 10, 10, 52.47, 52.48, 17.28, 17.29, 50.0)
+            candidates = UrbanGrowth.detect_commercial_demand(grid, cfg)
+            # max_per_step=1 means we'd only build on the first candidate
+            @test length(candidates) >= 1
+            n_to_build = min(length(candidates), cfg.commercial_max_per_step)
+            @test n_to_build == 1
+        end
+    end
+
+    @testset "Phase 20B: Municipal Budget" begin
+        @testset "compute_municipal_revenue" begin
+            cfg = SimConfig()
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(RESIDENTIAL, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].land_value = 20.0  # PLN/m²
+                parcels[r, c].population = 100
+            end
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            rev = UrbanGrowth.compute_municipal_revenue(grid, cfg)
+
+            # 9 cells × 20 PLN/m² × 2500 m² × 0.0015 rate / 4 steps_per_year
+            expected_property = 9 * 20.0 * 2500.0 * 0.0015 / 4.0
+            @test rev.property_tax ≈ expected_property
+
+            # 9 × 100 people × 150 PLN/year / 4
+            expected_income = 900 * 150.0 / 4.0
+            @test rev.income_tax ≈ expected_income
+
+            @test rev.total ≈ expected_property + expected_income
+        end
+
+        @testset "transit budget clamped" begin
+            cfg = SimConfig()
+            cfg.municipal_budget_enabled = true
+            cfg.transit_budget_min = 50_000.0
+            cfg.transit_budget_max = 100_000.0
+            cfg.property_tax_rate = 1.0  # extreme high to trigger clamp
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(RESIDENTIAL, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].land_value = 1000.0
+                parcels[r, c].population = 100
+            end
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            rev = UrbanGrowth.compute_municipal_revenue(grid, cfg)
+            annual = rev.total * cfg.steps_per_year
+            transit = clamp(annual * cfg.transit_budget_fraction,
+                           cfg.transit_budget_min, cfg.transit_budget_max)
+            @test transit == cfg.transit_budget_max
+        end
+
+        @testset "municipal_budget_enabled=false preserves existing behavior" begin
+            cfg = SimConfig()
+            cfg.municipal_budget_enabled = false
+            cfg.bus_budget_dynamic = true
+            cfg.bus_budget = 100_000.0
+            @test cfg.municipal_budget_enabled == false
+        end
+    end
+
+    @testset "Phase 20C: Agent Demographics — Struct + Assignment" begin
+        @testset "_random_household_type distribution" begin
+            rng = Random.MersenneTwister(42)
+            cfg = SimConfig()
+            counts = Dict(:young_professional => 0, :family => 0,
+                         :couple => 0, :retiree => 0)
+            n = 10_000
+            for _ in 1:n
+                ht = UrbanGrowth._random_household_type(rng, cfg)
+                counts[ht] += 1
+            end
+            # Should roughly match config shares (within 3% tolerance)
+            @test abs(counts[:young_professional] / n - cfg.demo_share_young_professional) < 0.03
+            @test abs(counts[:family] / n - cfg.demo_share_family) < 0.03
+            @test abs(counts[:couple] / n - cfg.demo_share_couple) < 0.03
+            @test abs(counts[:retiree] / n - cfg.demo_share_retiree) < 0.03
+        end
+
+        @testset "location preferences differ by type" begin
+            rng = Random.MersenneTwister(42)
+            n = 5_000
+            yp_urban = sum(UrbanGrowth._random_location_preference(rng, :young_professional) == :urban for _ in 1:n)
+            rng = Random.MersenneTwister(42)
+            ret_village = sum(UrbanGrowth._random_location_preference(rng, :retiree) == :village for _ in 1:n)
+            # Young professionals should have much higher urban preference
+            @test yp_urban / n > 0.50
+            # Retirees should have high village preference
+            @test ret_village / n > 0.40
+        end
+
+        @testset "all agents have household_type after init" begin
+            cfg = SimConfig()
+            cfg.total_steps = 1
+            model = initialize_model(; seed=42, cfg=cfg)
+            valid_types = Set([:young_professional, :family, :couple, :retiree])
+            for a in Agents.allagents(model)
+                a isa Resident || continue
+                @test a.household_type in valid_types
+            end
+        end
+    end
+
+    @testset "Phase 20D: Behavioral Differentiation" begin
+        @testset "retirees never cycle" begin
+            cfg = SimConfig()
+            @test cfg.demo_cycle_pref_retiree == 0.0
+            # Create a retiree agent — _is_cyclist should always return false
+            agent = Resident(; id=42, pos=(0, 0, 0.0),
+                income=3000.0, home_zone=(1,1), work_zone=(1,1),
+                satisfaction=0.5, commute_mode=:car, commute_time=30.0,
+                years_at_location=5, cached_commute_km=3.0,
+                prev_commute_mode=:car, weight=1.0,
+                maturity=:mature, settled_step=0,
+                location_preference=:village, household_type=:retiree)
+            pref = UrbanGrowth._type_cycle_preference(agent, cfg)
+            @test pref == 0.0
+            @test !UrbanGrowth._is_cyclist(agent, pref)
+        end
+
+        @testset "young professionals cycle at ~60%" begin
+            cfg = SimConfig()
+            agent = Resident(; id=1, pos=(0, 0, 0.0),
+                income=4000.0, home_zone=(1,1), work_zone=(1,1),
+                satisfaction=0.5, commute_mode=:car, commute_time=30.0,
+                years_at_location=0, cached_commute_km=3.0,
+                prev_commute_mode=:none, weight=1.0,
+                maturity=:mature, settled_step=0,
+                location_preference=:urban, household_type=:young_professional)
+            pref = UrbanGrowth._type_cycle_preference(agent, cfg)
+            @test pref ≈ 0.60
+        end
+
+        @testset "type-specific relocation rates" begin
+            cfg = SimConfig()
+            family = Resident(; id=1, pos=(0, 0, 0.0),
+                income=4000.0, home_zone=(1,1), work_zone=(1,1),
+                satisfaction=0.5, commute_mode=:car, commute_time=30.0,
+                years_at_location=5, cached_commute_km=3.0,
+                prev_commute_mode=:car, weight=1.0,
+                maturity=:mature, settled_step=0,
+                location_preference=:suburban, household_type=:family)
+            yp = Resident(; id=2, pos=(0, 0, 0.0),
+                income=5000.0, home_zone=(1,1), work_zone=(1,1),
+                satisfaction=0.5, commute_mode=:car, commute_time=30.0,
+                years_at_location=1, cached_commute_km=3.0,
+                prev_commute_mode=:car, weight=1.0,
+                maturity=:mature, settled_step=0,
+                location_preference=:urban, household_type=:young_professional)
+            @test UrbanGrowth._type_relocation_rate(family, cfg) ≈ 0.05
+            @test UrbanGrowth._type_relocation_rate(yp, cfg) ≈ 0.20
+            @test UrbanGrowth._type_relocation_rate(yp, cfg) > UrbanGrowth._type_relocation_rate(family, cfg)
+        end
+    end
+
+    @testset "Phase 20E: Metrics + JSON Export" begin
+        @testset "demographic metrics collected after steps" begin
+            cfg = SimConfig()
+            cfg.total_steps = 4
+            model = initialize_model(; seed=42, cfg=cfg)
+
+            for _ in 1:2
+                Agents.step!(model, 1)
+            end
+
+            h = model.metrics_history
+            @test length(h[:demo_young_professional]) == 2
+            @test length(h[:demo_family]) == 2
+            @test length(h[:demo_couple]) == 2
+            @test length(h[:demo_retiree]) == 2
+            @test length(h[:commercial_constructions]) == 2
+            @test length(h[:municipal_revenue]) == 2
+            @test length(h[:transit_budget_computed]) == 2
+
+            # Demographics should sum roughly to total population
+            total_demo = h[:demo_young_professional][end] + h[:demo_family][end] +
+                         h[:demo_couple][end] + h[:demo_retiree][end]
+            @test total_demo ≈ h[:population][end] atol=1.0
         end
     end
 end

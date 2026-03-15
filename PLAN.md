@@ -7,6 +7,7 @@
 ## Phase 19: Growth Corridors + Stop Naming ✅ → DONE.md
 ## Bugfix: Boarding Counter Timing ✅ → DONE.md
 ## Route Deduplication ✅ (7 fixes across 3 files, all 55,382 tests pass)
+## Phase 20: Dynamic Work Zones + Municipal Budget + Agent Demographics ✅ (59,139 tests pass)
 
 ---
 
@@ -148,8 +149,6 @@ C1-C3 (verify threading works — 10 min, biggest potential win)
 
 ---
 
-## Future — Agent Demographics + Dynamic Work Assignment
+## Future — Dynamic Work Assignment
 
-Significant model extensions deferred until core dynamics are validated:
-- **F1: Household Types** — :single, :couple, :family, :elderly with differentiated behavior
 - **F2: Dynamic Work Assignment** — annual job-change probability (~5%), gravity model re-assignment

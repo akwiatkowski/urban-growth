@@ -696,10 +696,57 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
             "train_stations" => train_sheds,
             "total_cells_covered" => total_shed_cells,
         ),
+        "demographics" => _collect_demographics(model),
+        "municipal" => Dict(
+            "revenue" => round(model.municipal_revenue, digits=0),
+            "property_tax" => round(model.municipal_property_tax, digits=0),
+            "income_tax" => round(model.municipal_income_tax, digits=0),
+            "transit_budget" => round(model.config.bus_budget, digits=0),
+        ),
     )
 
     json_path = joinpath(frames_dir, "$(basename).json")
     open(json_path, "w") do io
         JSON.print(io, data, 2)
     end
+end
+
+"""
+    _collect_demographics(model) -> Dict
+
+Collect demographic data: household type counts and mode split by type.
+Single pass over all agents.
+"""
+function _collect_demographics(model)
+    type_counts = Dict(:young_professional => 0.0, :family => 0.0,
+                       :couple => 0.0, :retiree => 0.0)
+    mode_by_type = Dict{Symbol, Dict{Symbol, Float64}}()
+    for ht in (:young_professional, :family, :couple, :retiree)
+        mode_by_type[ht] = Dict(:car => 0.0, :bus => 0.0, :walk => 0.0,
+                                :cycle => 0.0, :train => 0.0)
+    end
+
+    for a in allagents(model)
+        a isa Resident || continue
+        w = a.weight
+        ht = a.household_type
+        haskey(type_counts, ht) || continue
+        type_counts[ht] += w
+        mode_by_type[ht][a.commute_mode] += w
+    end
+
+    # Convert to string-keyed Dicts for JSON
+    mode_split_by_type = Dict{String, Any}()
+    for (ht, modes) in mode_by_type
+        mode_split_by_type[string(ht)] = Dict(string(k) => round(v, digits=0)
+                                               for (k, v) in modes)
+    end
+
+    return Dict(
+        "young_professional" => round(type_counts[:young_professional], digits=0),
+        "family" => round(type_counts[:family], digits=0),
+        "couple" => round(type_counts[:couple], digits=0),
+        "retiree" => round(type_counts[:retiree], digits=0),
+        "mode_split_by_type" => mode_split_by_type,
+    )
 end
