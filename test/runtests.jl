@@ -62,6 +62,14 @@ using UrbanGrowth
         @test cfg12.school_max_km == 3.0
         @test cfg12.growth_rate_per_step == 0.01
 
+        # 18A: Organic growth lifecycle config defaults
+        @test cfg12.max_mature == 1000
+        @test cfg12.max_young == 1000
+        @test cfg12.merge_interval == 4
+        @test cfg12.merge_income_tolerance ≈ 0.3
+        @test cfg12.construction_radius_cells == 2
+        @test cfg12.min_maturation_steps == 8
+
         # apply_overrides! — Int, Float64, Bool, String coercion
         cfg_ov = SimConfig()
         apply_overrides!(cfg_ov, Dict(
@@ -2183,6 +2191,167 @@ using UrbanGrowth
             @test length(model.metrics_history[:eligible_cells]) == 1
             @test model.metrics_history[:capacity_utilization][1] >= 0.0
             @test model.metrics_history[:eligible_cells][1] >= 0.0
+        end
+
+        @testset "Preference-adjusted weights" begin
+            cfg = SimConfig()
+
+            # Create a 3×3 grid: center is urban, corners are green
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(RESIDENTIAL, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].capacity = 20
+                parcels[r, c].population = 5
+                parcels[r, c].nearest_node = 1
+                parcels[r, c].distance_to_center_km = sqrt((r-2)^2 + (c-2)^2)
+                parcels[r, c].nearby_service_frac = 0.1
+                parcels[r, c].nearby_green_frac = 0.3
+                parcels[r, c].land_value = 5.0
+            end
+            # Center cell: high service, low green (urban)
+            parcels[2, 2].distance_to_center_km = 0.0
+            parcels[2, 2].nearby_service_frac = 0.8
+            parcels[2, 2].nearby_green_frac = 0.05
+
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+            eligible = [(r, c) for r in 1:3 for c in 1:3]
+
+            # Base weights
+            base_w = ones(Float64, 9)
+            base_w ./= sum(base_w)
+
+            # :suburban → no change
+            w_sub = copy(base_w)
+            adjust_weights_for_preference!(w_sub, eligible, grid, :suburban)
+            @test w_sub ≈ base_w
+
+            # :urban → center cell gets boosted
+            w_urban = copy(base_w)
+            adjust_weights_for_preference!(w_urban, eligible, grid, :urban)
+            center_idx = findfirst(==((2, 2)), eligible)
+            @test w_urban[center_idx] > base_w[center_idx]
+
+            # :village → green cells get boosted, center (low green) relatively lower
+            w_village = copy(base_w)
+            adjust_weights_for_preference!(w_village, eligible, grid, :village)
+            @test w_village[center_idx] < w_village[1]  # corners have more green
+        end
+    end
+
+    @testset "Organic Growth (Phase 18)" begin
+        @testset "Construction: find_construction_sites" begin
+            cfg = SimConfig()
+
+            # 3×3 grid: center has buildings, surroundings are farmland
+            parcels = Matrix{LandParcel}(undef, 3, 3)
+            for r in 1:3, c in 1:3
+                parcels[r, c] = LandParcel(FARMLAND, 52.47 + r*0.001, 17.28 + c*0.001)
+                parcels[r, c].nearest_node = 1  # all have road access
+                parcels[r, c].distance_to_center_km = 1.0
+                parcels[r, c].nearby_service_frac = 0.1
+                parcels[r, c].nearby_green_frac = 0.2
+            end
+            # Center cell has buildings (existing settlement)
+            parcels[2, 2].land_mix = pure_mix(RESIDENTIAL)
+            parcels[2, 2].building_count = 5
+            parcels[2, 2].capacity = 20
+
+            grid = ZoneGrid(parcels, 3, 3, 52.47, 52.48, 17.28, 17.29, 50.0)
+
+            sites = find_construction_sites(grid, cfg)
+
+            # Should find farmland cells adjacent to center (within radius 2)
+            @test length(sites) > 0
+
+            # Center cell itself should NOT be a construction site (it's RESIDENTIAL)
+            site_cells = [s[1] for s in sites]
+            @test (2, 2) ∉ site_cells
+
+            # All sites should have road access (nearest_node > 0)
+            for (cell, _) in sites
+                @test grid.parcels[cell...].nearest_node > 0
+            end
+        end
+
+        @testset "Construction: execute_construction!" begin
+            cfg = SimConfig()
+
+            # Create a cell adjacent to a built neighbor
+            parcels = Matrix{LandParcel}(undef, 1, 2)
+            parcels[1, 1] = LandParcel(FARMLAND, 52.47, 17.28)
+            parcels[1, 1].nearest_node = 1
+            parcels[1, 1].distance_to_center_km = 1.5
+            parcels[1, 2] = LandParcel(RESIDENTIAL, 52.47, 17.29)
+            parcels[1, 2].building_count = 3
+            parcels[1, 2].capacity = 15
+            parcels[1, 2].building_area_m2 = 200.0
+
+            grid = ZoneGrid(parcels, 1, 2, 52.47, 52.48, 17.28, 17.30, 50.0)
+
+            event = execute_construction!(grid, cfg, (1, 1), 10)
+
+            # Cell should now have buildings and capacity
+            @test grid.parcels[1, 1].building_count == 1
+            @test grid.parcels[1, 1].building_area_m2 > 0.0
+            @test grid.parcels[1, 1].capacity > 0
+
+            # Land use should now be primarily RESIDENTIAL
+            @test has_use(grid.parcels[1, 1].land_mix, RESIDENTIAL)
+
+            # Event should record the change
+            @test event.step == 10
+            @test event.cell == (1, 1)
+            @test event.capacity_after > event.capacity_before
+        end
+
+        @testset "Lifecycle: Resident new fields" begin
+            # Verify Resident struct has the new fields
+            r = Resident(; id=1, pos=(0, 0, 0.0),
+                income=4000.0, home_zone=(1,1), work_zone=(1,1),
+                satisfaction=0.5, commute_mode=:car, commute_time=30.0,
+                years_at_location=0, cached_commute_km=5.0,
+                prev_commute_mode=:none, weight=1.0,
+                maturity=:young, settled_step=5,
+                location_preference=:urban)
+            @test r.maturity == :young
+            @test r.settled_step == 5
+            @test r.location_preference == :urban
+        end
+
+        @testset "Integration: organic growth metrics tracked" begin
+            cfg = SimConfig()
+            cfg.total_steps = 4
+            model = initialize_model(; seed=42, cfg=cfg)
+
+            # All initial agents should be mature
+            for a in Agents.allagents(model)
+                a isa Resident || continue
+                @test a.maturity == :mature
+                @test a.settled_step == 0
+                @test a.location_preference in (:urban, :suburban, :village)
+            end
+
+            # Run 4 steps
+            for _ in 1:4
+                Agents.step!(model, 1)
+            end
+
+            # Phase 18 metrics should be collected
+            @test length(model.metrics_history[:young_agents]) == 4
+            @test length(model.metrics_history[:mature_agents]) == 4
+            @test length(model.metrics_history[:constructions]) == 4
+            @test length(model.metrics_history[:merges]) == 4
+
+            # All metrics should be finite
+            @test all(isfinite, model.metrics_history[:young_agents])
+            @test all(isfinite, model.metrics_history[:mature_agents])
+
+            # Population should still grow (no exponential explosion)
+            pop_start = model.metrics_history[:population][1]
+            pop_end = model.metrics_history[:population][end]
+            @test pop_end >= pop_start
+            # No absurd growth: 4 steps at 1%/step → max ~4% growth
+            @test pop_end < pop_start * 2.0
         end
     end
 end

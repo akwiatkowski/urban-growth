@@ -152,4 +152,20 @@ function collect_metrics!(model)
     # Settlement model metrics (Phase 16)
     push!(history[:capacity_utilization], UrbanGrowth._capacity_utilization(grid))
     push!(history[:eligible_cells], Float64(length(model.settlement_eligible)))
+
+    # Organic growth lifecycle metrics (Phase 18)
+    n_young = 0
+    n_mature_count = 0
+    for a in allagents(model)
+        a isa Resident || continue
+        if a.maturity == :young
+            n_young += 1
+        else
+            n_mature_count += 1
+        end
+    end
+    push!(history[:young_agents], Float64(n_young))
+    push!(history[:mature_agents], Float64(n_mature_count))
+    push!(history[:constructions], Float64(model.constructions_this_step))
+    push!(history[:merges], Float64(model.merges_this_step))
 end

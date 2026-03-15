@@ -6,6 +6,29 @@ using Agents
 using Random
 
 """
+    _random_location_preference(rng) -> Symbol
+
+Assign a location preference to an agent based on population distribution:
+  - 30% :urban (prefer centrality + services)
+  - 50% :suburban (neutral baseline)
+  - 20% :village (prefer green space + low density)
+
+These fractions reflect typical Polish peri-urban settlement patterns.
+Source: GUS 2021 — ~30% of gmina population in town center, ~50% suburban,
+~20% in surrounding villages.
+"""
+function _random_location_preference(rng)
+    r = rand(rng)
+    if r < 0.3
+        return :urban
+    elseif r < 0.8
+        return :suburban
+    else
+        return :village
+    end
+end
+
+"""
     initialize_model(; seed=42, cfg=nothing, location="pobiedziska") -> AgentBasedModel
 
 Build the complete simulation model:
@@ -85,6 +108,9 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :stop_lookup => Dict{Int, Vector{BusStop}}(),  # node_id → stops for O(1) lookup
             :settlement_eligible => Tuple{Int,Int}[],  # cells eligible for new settlement
             :settlement_weights => Float64[],           # attractiveness weights for eligible cells
+            :construction_events => ConstructionEvent[],  # cumulative log of all construction events
+            :constructions_this_step => 0,               # counter reset each step
+            :merges_this_step => 0,                      # counter reset each step
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],
@@ -114,6 +140,10 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
                 :bus_budget_effective => Float64[],  # actual budget used (may be dynamic)
                 :capacity_utilization => Float64[],   # avg occupancy/capacity for residential
                 :eligible_cells => Float64[],          # count of settlement-eligible cells
+                :young_agents => Float64[],            # count of young agents (Phase 18)
+                :mature_agents => Float64[],           # count of mature agents (Phase 18)
+                :constructions => Float64[],           # construction events this step (Phase 18)
+                :merges => Float64[],                  # agent merges this step (Phase 18)
             ),
         )
     )
@@ -322,7 +352,10 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
                 years_at_location = rand(rng, 0:10),
                 cached_commute_km = 0.0,
                 prev_commute_mode = :none,
-                weight = weight
+                weight = weight,
+                maturity = :mature,
+                settled_step = 0,
+                location_preference = _random_location_preference(rng)
             )
         end
         return
@@ -394,7 +427,10 @@ function place_residents!(model, cfg::SimConfig, rng; weight::Float64=1.0)
             years_at_location = rand(rng, 0:10),
             cached_commute_km = 0.0,  # computed after placement
             prev_commute_mode = :none,
-            weight = weight
+            weight = weight,
+            maturity = :mature,
+            settled_step = 0,
+            location_preference = _random_location_preference(rng)
         )
 
         grid.parcels[home...].population += pop_delta

@@ -196,6 +196,19 @@ Base.@kwdef mutable struct SimConfig
     # aggregate behavior. Set via MAX_AGENTS env var.
     max_agents::Int = 0
 
+    # ── Organic growth lifecycle (Phase 18) ──────────────────────────────
+    #
+    # Two-pool agent system: mature (stable population) + young (growth frontier).
+    # Young agents spawn on overcrowding, find settlement sites, build if needed,
+    # then promote to mature after maturation period. GC merges similar mature
+    # agents to free slots for promotion.
+    max_mature::Int = 1000               # max agents in the stable pool
+    max_young::Int = 1000                # max agents in the growth frontier pool
+    merge_interval::Int = 4              # GC merge every N steps
+    merge_income_tolerance::Float64 = 0.3  # relative income diff for "similar" agents
+    construction_radius_cells::Int = 2   # ~100m at 50m/cell — search radius for construction sites
+    min_maturation_steps::Int = 8        # young must exist ≥8 steps (~2 years) before promotion
+
     # ── Settlement model (Phase 16) ────────────────────────────────────────
     #
     # Cell capacity: maximum population a cell can hold, derived from building

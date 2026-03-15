@@ -36,11 +36,13 @@ include("world/neighborhood.jl")
 include("world/congestion.jl")
 include("world/land_dynamics.jl")
 include("world/settlement.jl")
+include("world/construction.jl")
 include("world/gpu_grid.jl")
 
 # Agent behaviors (depends on types + world)
 include("agents/decisions.jl")
 include("agents/resident.jl")
+include("agents/lifecycle.jl")
 include("agents/business.jl")
 
 # Transport (depends on types + world + agents)
@@ -72,6 +74,9 @@ export RoadSegment, parse_road_segments
 export build_segment_sharing, compute_offset_routes, compute_stop_metrics, all_unique_stops
 export expand_path_geometry
 export collect_metrics!
+export ConstructionEvent, find_construction_sites, execute_construction!
+export merge_similar_agents!, promote_young_agents!
+export adjust_weights_for_preference!
 export compute_cell_capacity, compute_settlement_weights, compute_eligible_cells
 export initialize_capacities!, update_capacities!
 export initialize_model, get_osm_bounds

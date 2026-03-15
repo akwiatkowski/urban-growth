@@ -215,91 +215,219 @@ function urban_model_step!(model)
         @info "Skipped route optimization (mode stability too low)" mode_stability=round(mode_stability, digits=3) threshold=cfg.mode_stability_threshold
     end
 
-    # Population growth: add new residents per step, or increase weights if at cap.
-    # Default ~0.5% per quarter ≈ 2% annual for peri-urban area near Poznań
-    # (GUS data: gmina Pobiedziska grew ~2%/year 2010-2020)
+    # ── Population growth: two-pool lifecycle (Phase 18) ────────────────────
+    # Young agents spawn on overcrowding, settle, construct if needed.
+    # Mature agents form the stable population; GC merges free slots.
+    # Weight stays constant (no exponential inflation).
     t = _t0()
     rng = abmrng(model)
 
-    # Count current residents
-    n_residents = 0
+    # Reset per-step counters
+    model.constructions_this_step = 0
+    model.merges_this_step = 0
+
+    # Phase 1: Count pools and total weighted population
+    n_young = 0
+    n_mature = 0
+    total_weighted_pop = 0.0
     for a in allagents(model)
-        a isa Resident && (n_residents += 1)
+        a isa Resident || continue
+        if a.maturity == :young
+            n_young += 1
+        else
+            n_mature += 1
+        end
+        total_weighted_pop += a.weight
     end
 
-    # Settlement-weighted growth: use cached eligible cells and attractiveness weights
+    # Phase 2: Compute spawn count
+    desired_growth = max(1, round(Int, total_weighted_pop * cfg.growth_rate_per_step))
+    n_to_spawn = min(desired_growth, cfg.max_young - n_young)
+    n_to_spawn = max(0, n_to_spawn)
+
+    # Phase 3: Spawn young agents with construction support
     eligible = model.settlement_eligible
     settle_weights = model.settlement_weights
+    work_zones = model.work_cells
 
-    if cfg.max_agents > 0 && n_residents >= cfg.max_agents
-        # At agent cap: increase weights instead of spawning new agents.
-        # Distribute population growth proportionally to settlement weights.
-        growth_factor = 1.0 + cfg.growth_rate_per_step
-        for agent in allagents(model)
-            agent isa Resident || continue
-            old_w = agent.weight
-            agent.weight *= growth_factor
-            delta_pop = round(Int, agent.weight - old_w)
-            if delta_pop > 0
-                grid.parcels[agent.home_zone...].population += delta_pop
-            end
-        end
-    else
-        # Normal spawning path — weighted settlement sampling
-        growth_per_step = max(1, round(Int, n_residents * cfg.growth_rate_per_step))
-        work_zones = model.work_cells
+    # Pre-compute work zone attractions for gravity-model assignment
+    # (same logic as place_residents! — jobs × land use mix)
+    work_attraction = Float64[]
+    for (r, c) in work_zones
+        mix = grid.parcels[r, c].land_mix
+        jobs = grid.parcels[r, c].jobs
+        attr = (jobs + 1) * (fraction(mix, SHOP) + fraction(mix, WORK) + 0.1)
+        push!(work_attraction, attr)
+    end
 
-        if cfg.max_agents > 0
-            growth_per_step = min(growth_per_step, cfg.max_agents - n_residents)
-        end
+    # Build construction sites cache (only compute once if needed)
+    construction_sites = nothing  # lazy init
 
-        # Make mutable copies for capacity tracking within this step
-        local_eligible = copy(eligible)
-        local_weights = copy(settle_weights)
+    # Make mutable copies for capacity tracking within this step
+    local_eligible = copy(eligible)
+    local_weights = copy(settle_weights)
+    constructions_count = 0
 
-        for _ in 1:growth_per_step
-            # Fallback to residential_cells if no eligible settlement cells
-            if isempty(local_eligible) || isempty(local_weights)
-                residential = model.residential_cells
-                isempty(residential) && continue
-                home = residential[rand(rng, 1:length(residential))]
-            else
-                # Weighted sampling from settlement-eligible cells
-                idx = sample_weighted(rng, local_weights)
-                home = local_eligible[idx]
+    for _ in 1:n_to_spawn
+        home = nothing
 
-                # Remove cell from eligible set if at capacity
-                parcel = grid.parcels[home...]
+        # Assign location preference early (used for settlement weight adjustment)
+        pref = _random_location_preference(rng)
+
+        # Try settlement-eligible cells first, with preference-adjusted weights
+        if !isempty(local_eligible) && !isempty(local_weights)
+            # Apply preference adjustment on a temporary copy
+            adj_weights = copy(local_weights)
+            adjust_weights_for_preference!(adj_weights, local_eligible, grid, pref)
+
+            idx = sample_weighted(rng, adj_weights)
+            candidate = local_eligible[idx]
+            parcel = grid.parcels[candidate...]
+
+            if parcel.population < parcel.capacity
+                home = candidate
+
+                # Remove from eligible set if now at capacity
                 if parcel.population + 1 >= parcel.capacity
                     deleteat!(local_eligible, idx)
                     deleteat!(local_weights, idx)
-                    # Re-normalize weights
                     if !isempty(local_weights)
                         total_w = sum(local_weights)
                         total_w > 0.0 && (local_weights ./= total_w)
                     end
                 end
             end
+        end
 
-            work = isempty(work_zones) ? home : work_zones[rand(rng, 1:length(work_zones))]
+        # If no capacity available, try construction
+        if home === nothing
+            if construction_sites === nothing
+                construction_sites = find_construction_sites(grid, cfg)
+            end
 
-            pos = random_position(model)
-            agent = add_agent!(pos, Resident, model;
-                income = 2500.0 + 5000.0 * rand(rng),
-                home_zone = home,
-                work_zone = work,
-                satisfaction = 0.5,
-                commute_mode = :car,
-                commute_time = 30.0,
-                years_at_location = 0,
-                cached_commute_km = 0.0,
-                prev_commute_mode = :none,
-                weight = 1.0
-            )
-            compute_commute_distance!(model, agent)
-            grid.parcels[home...].population += 1
+            if !isempty(construction_sites)
+                # Pick the best available construction site
+                site_cell, site_score = popfirst!(construction_sites)
+                event = execute_construction!(grid, cfg, site_cell, model.step_count)
+                push!(model.construction_events, event)
+                constructions_count += 1
+                home = site_cell
+
+                # The newly constructed cell is now eligible
+                # (capacity was just created by execute_construction!)
+            end
+        end
+
+        # If still no home (no construction sites either), skip this agent
+        home === nothing && continue
+
+        # Gravity-model work zone: closer employment centers more likely
+        home_parcel = grid.parcels[home...]
+        work = if isempty(work_zones)
+            home
+        else
+            _gravity_sample_work(rng, home_parcel, work_zones, work_attraction, grid)
+        end
+
+        pos = random_position(model)
+        agent = add_agent!(pos, Resident, model;
+            income = 2500.0 + 5000.0 * rand(rng),
+            home_zone = home,
+            work_zone = work,
+            satisfaction = 0.5,
+            commute_mode = :car,
+            commute_time = 30.0,
+            years_at_location = 0,
+            cached_commute_km = 0.0,
+            prev_commute_mode = :none,
+            weight = 1.0,
+            maturity = :young,
+            settled_step = model.step_count,
+            location_preference = pref
+        )
+        compute_commute_distance!(model, agent)
+        grid.parcels[home...].population += 1
+    end
+
+    model.constructions_this_step = constructions_count
+
+    # Rebuild cell caches if construction changed land use
+    if constructions_count > 0
+        rebuild_cell_caches!(model)
+    end
+
+    # Phase 4: Promote young → mature (every step, when room exists)
+    promote_young_agents!(model)
+
+    # Phase 4b: GC merge (periodically — frees mature slots for future promotions)
+    if model.step_count % cfg.merge_interval == 0
+        n_merged = merge_similar_agents!(model)
+        model.merges_this_step = n_merged
+    end
+
+    # Phase 4c: Overflow growth — when both pools are full and no spawning
+    # happened this step, apply controlled weight growth to mature agents.
+    # This is a pressure-release valve: the lifecycle handles growth when
+    # pools have room, but when they stall (merges exhausted, all slots taken),
+    # weight growth keeps population advancing rather than flatting.
+    # Population is distributed spatially via settlement weights so the
+    # density map still shows realistic expansion patterns.
+    if n_to_spawn > 0 && constructions_count == 0
+        # Check if spawning was blocked (both pools full)
+        n_young_now = 0
+        n_mature_now = 0
+        for a in allagents(model)
+            a isa Resident || continue
+            if a.maturity == :young; n_young_now += 1; else; n_mature_now += 1; end
+        end
+
+        if n_young_now >= cfg.max_young && n_mature_now >= cfg.max_mature
+            # Both pools full — grow weights for continued population expansion.
+            # Weight capped at 50× initial to prevent exponential blowup on
+            # long runs. At 1%/step this allows ~400 steps of overflow before
+            # hitting the ceiling — enough for any realistic simulation.
+            growth_factor = 1.0 + cfg.growth_rate_per_step
+            max_weight = 50.0  # absolute ceiling per agent
+            total_delta_pop = 0
+            for agent in allagents(model)
+                agent isa Resident || continue
+                agent.maturity == :mature || continue  # only mature weights grow
+                agent.weight >= max_weight && continue  # at ceiling — skip
+                old_w = agent.weight
+                agent.weight = min(agent.weight * growth_factor, max_weight)
+                total_delta_pop += round(Int, agent.weight - old_w)
+            end
+
+            # Distribute population growth spatially via settlement weights
+            if total_delta_pop > 0 && !isempty(eligible) && !isempty(settle_weights)
+                total_w = sum(settle_weights)
+                if total_w > 0.0
+                    remainder = total_delta_pop
+                    for (i, (r, c)) in enumerate(eligible)
+                        cell_pop = round(Int, total_delta_pop * settle_weights[i] / total_w)
+                        cell_pop <= 0 && continue
+                        grid.parcels[r, c].population += cell_pop
+                        remainder -= cell_pop
+                    end
+                    if remainder > 0
+                        _, best_i = findmax(settle_weights)
+                        (r, c) = eligible[best_i]
+                        grid.parcels[r, c].population += remainder
+                    end
+                end
+            elseif total_delta_pop > 0
+                # Fallback: distribute to residential cells uniformly
+                residential = model.residential_cells
+                if !isempty(residential)
+                    per_cell = max(1, total_delta_pop ÷ length(residential))
+                    for (r, c) in residential
+                        grid.parcels[r, c].population += per_cell
+                    end
+                end
+            end
         end
     end
+
     timings[:growth] = _dt(t)
 
     # Collect metrics

@@ -62,13 +62,21 @@ function export_frame(model, frames_dir::String, step::Int;
     ylims!(ax, grid.min_lat, grid.max_lat)
 
     # ── Layer 1: Population density heatmap ──────────────────────────────
-    # Blue (empty) → green (low pop) → red (high pop)
-    # Cells rendered as visible squares, not smoothed pixels.
-    # Saturation is moderate (HSL-based): populated areas are more vivid.
+    # Navy (empty) → amber → yellow (populated).
+    # Uses a FIXED color scale locked at the first frame's 95th percentile,
+    # so the city visibly expands as population grows into new cells.
+    # Log scale compresses the wide dynamic range from exponential growth.
     pop_mat = build_data_matrix(grid, p -> Float64(p.population); smooth_σ=2.0)
 
     nonzero = filter(x -> x > 0.01, vec(pop_mat))
-    clip_max = isempty(nonzero) ? 1.0 : quantile(nonzero, 0.95)
+    current_p95 = isempty(nonzero) ? 1.0 : quantile(nonzero, 0.95)
+
+    # Lock the color scale to the first frame's value — as population grows
+    # beyond this reference, more cells saturate to bright → city visually expands.
+    if _FRAME_CLIP_REF[] <= 0.0
+        _FRAME_CLIP_REF[] = current_p95
+    end
+    clip_ref = _FRAME_CLIP_REF[]
 
     lons, lats = _grid_ranges(grid)
     color_mat = Matrix{RGBAf}(undef, size(pop_mat)...)
@@ -79,9 +87,9 @@ function export_frame(model, frames_dir::String, step::Int;
             r, g, b = _hsl_to_rgb(225.0, 0.45, 0.15)
             color_mat[i] = RGBAf(r, g, b, 1.0)
         else
-            # Navy → amber → yellow starlight gradient
-            # t=0 (low pop): dark navy, t=1 (high pop): bright yellow
-            t = clamp(v / clip_max, 0.0, 1.0)
+            # Log scale: compresses wide range so both sparse outskirts
+            # and dense cores are visible in the same frame
+            t = clamp(log(1.0 + v) / log(1.0 + clip_ref), 0.0, 1.0)
             # Hue: 225° (navy) → 50° (yellow) — sweep through warm tones
             hue = 225.0 - 175.0 * t
             # Saturation: 0.35 (muted) → 0.70 (vivid)
@@ -159,13 +167,13 @@ function export_frame(model, frames_dir::String, step::Int;
     year_str = isinteger(year) ? string(Int(year)) : string(round(year, digits=1))
 
     h = model.metrics_history
-    total_pop = round(Int, h[:population][end])
-    bus_pax = round(Int, h[:mode_bus][end])
-    train_pax = round(Int, h[:mode_train][end])
-    cyclists = round(Int, h[:mode_cycle][end])
+    total_pop = h[:population][end]
+    bus_pax = h[:mode_bus][end]
+    train_pax = h[:mode_train][end]
+    cyclists = h[:mode_cycle][end]
 
     # Single status line at bottom-left
-    status = "Year $year_str | Pop: $total_pop | Bus: $bus_pax | Train: $train_pax | Cycling: $cyclists"
+    status = "Year $year_str | Pop: $(_fmt_si(total_pop)) | Bus: $(_fmt_si(bus_pax)) | Train: $(_fmt_si(train_pax)) | Cycling: $(_fmt_si(cyclists))"
 
     # Position: bottom-left corner, 2-8px from bottom edge
     lon_margin = (grid.max_lon - grid.min_lon) * 0.01
@@ -195,6 +203,43 @@ function export_frame(model, frames_dir::String, step::Int;
                        time_multiplier=time_multiplier)
 
     return nothing
+end
+
+# ── SI-suffix number formatting ─────────────────────────────────────────────
+
+"""
+    _fmt_si(n) -> String
+
+Format a number with SI suffixes for compact display:
+- < 10,000: plain integer (e.g., "9,432")
+- 10K–999K: "42.1K"
+- 1M–999M: "3.2M"
+- 1B+: "1.5B"
+"""
+function _fmt_si(n::Real)
+    # Work in Float64 to avoid Int64 overflow on large weighted populations
+    v = Float64(n)
+    if v >= 999_500_000_000  # rounds to ≥1T
+        return string(round(v / 1e12, digits=1), "T")
+    elseif v >= 999_500_000  # rounds to ≥1B
+        return string(round(v / 1e9, digits=1), "B")
+    elseif v >= 999_500  # rounds to ≥1M
+        return string(round(v / 1e6, digits=1), "M")
+    elseif v >= 9_950  # rounds to ≥10K
+        return string(round(v / 1e3, digits=1), "K")
+    else
+        # Add thousands separator for readability
+        i = round(Int64, v)
+        s = string(abs(i))
+        parts = String[]
+        while length(s) > 3
+            push!(parts, s[end-2:end])
+            s = s[1:end-3]
+        end
+        push!(parts, s)
+        formatted = join(reverse(parts), ",")
+        return i < 0 ? "-$formatted" : formatted
+    end
 end
 
 # ── HSL → RGB conversion ────────────────────────────────────────────────────
@@ -338,6 +383,11 @@ function _draw_tiered_stops!(ax, transit::TransitSystem, features::MapFeatures, 
     end
 end
 
+# ── Fixed color scale reference for animation ─────────────────────────────────
+# Set once on the first frame — persists across frames within a session.
+# As population grows beyond this reference, cells saturate → city visually expands.
+const _FRAME_CLIP_REF = Ref(0.0)
+
 # ── Ridership EMA cache for village labels ────────────────────────────────────
 
 # Exponential moving average of ridership per stop node_id.
@@ -406,8 +456,8 @@ function _draw_village_transit_labels!(ax, model, scale::Float64)
         end
         has_stop || continue
 
-        pax = round(Int, total_pax)
-        label = pax > 0 ? "$(place.name) ($pax/day)" : place.name
+        pax_str = _fmt_si(total_pax)
+        label = total_pax > 0.5 ? "$(place.name) ($pax_str/day)" : place.name
 
         # Font size by settlement type
         fs = if place.place_type == :town
@@ -460,13 +510,14 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
     n = length(h[:population])
 
     # ── Population summary ──────────────────────────────────────────────
-    total_pop = n > 0 ? round(Int, h[:population][end]) : 0
+    # Use Float64 — weighted population can exceed Int64 at high step counts
+    total_pop = n > 0 ? round(h[:population][end], digits=0) : 0.0
 
     # Population by ring (concentric bands from center)
-    ring_pop = Dict{String, Int}()
+    ring_pop = Dict{String, Float64}()
     for (r_min, r_max) in [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 5.0), (5.0, Inf)]
         label = isinf(r_max) ? "$(r_min)km+" : "$(r_min)-$(r_max)km"
-        rpop = 0
+        rpop = 0.0
         for r in 1:grid.rows, c in 1:grid.cols
             p = grid.parcels[r, c]
             d = UrbanGrowth.haversine_km(p.center_lat, p.center_lon,
@@ -489,11 +540,11 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
 
     # ── Mode split ──────────────────────────────────────────────────────
     mode_split = Dict(
-        "car" => n > 0 && haskey(h, :mode_car) ? round(Int, h[:mode_car][end]) : 0,
-        "bus" => n > 0 && haskey(h, :mode_bus) ? round(Int, h[:mode_bus][end]) : 0,
-        "train" => n > 0 && haskey(h, :mode_train) ? round(Int, h[:mode_train][end]) : 0,
-        "cycle" => n > 0 && haskey(h, :mode_cycle) ? round(Int, h[:mode_cycle][end]) : 0,
-        "walk" => n > 0 && haskey(h, :mode_walk) ? round(Int, h[:mode_walk][end]) : 0,
+        "car" => n > 0 && haskey(h, :mode_car) ? round(h[:mode_car][end], digits=0) : 0.0,
+        "bus" => n > 0 && haskey(h, :mode_bus) ? round(h[:mode_bus][end], digits=0) : 0.0,
+        "train" => n > 0 && haskey(h, :mode_train) ? round(h[:mode_train][end], digits=0) : 0.0,
+        "cycle" => n > 0 && haskey(h, :mode_cycle) ? round(h[:mode_cycle][end], digits=0) : 0.0,
+        "walk" => n > 0 && haskey(h, :mode_walk) ? round(h[:mode_walk][end], digits=0) : 0.0,
     )
 
     # ── Routes ──────────────────────────────────────────────────────────
@@ -556,6 +607,36 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
         total_shed_cells += length(cells)
     end
 
+    # ── Construction events (Phase 18) ──────────────────────────────────
+    all_events = model.construction_events
+    cumulative_constructions = length(all_events)
+    this_step_constructions = model.constructions_this_step
+    # Export last 20 events for JSON sidecar
+    recent_events = all_events[max(1, end-19):end]
+    construction_data = Dict(
+        "this_step" => this_step_constructions,
+        "cumulative" => cumulative_constructions,
+        "recent_events" => [Dict(
+            "step" => ev.step,
+            "cell" => [ev.cell[1], ev.cell[2]],
+            "capacity_before" => ev.capacity_before,
+            "capacity_after" => ev.capacity_after,
+            "usage" => string(ev.usage),
+            "attractiveness" => round(ev.attractiveness, digits=3),
+            "lat" => round(ev.lat, digits=6),
+            "lon" => round(ev.lon, digits=6),
+        ) for ev in recent_events],
+    )
+
+    # ── Agent pool counts (Phase 18) ─────────────────────────────────────
+    n_young_export = n > 0 && haskey(h, :young_agents) ? round(Int, h[:young_agents][end]) : 0
+    n_mature_export = n > 0 && haskey(h, :mature_agents) ? round(Int, h[:mature_agents][end]) : 0
+    agents_data = Dict(
+        "young" => n_young_export,
+        "mature" => n_mature_export,
+        "merges_this_step" => model.merges_this_step,
+    )
+
     # ── Assemble ────────────────────────────────────────────────────────
     data = Dict(
         "step" => step,
@@ -570,6 +651,8 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
         ),
         "mode_split" => mode_split,
         "avg_satisfaction" => n > 0 ? round(h[:avg_satisfaction][end], digits=3) : 0.0,
+        "construction" => construction_data,
+        "agents" => agents_data,
         "transit" => Dict(
             "total_ridership" => round(transit.total_ridership, digits=0),
             "total_cost" => round(transit.total_cost, digits=0),

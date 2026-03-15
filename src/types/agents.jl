@@ -16,6 +16,11 @@ using Agents
     cached_commute_km::Float64   # Graph shortest-path distance, recomputed on relocation
     prev_commute_mode::Symbol    # Previous step's mode, for stability tracking (:none = new agent)
     weight::Float64              # Population weight — 1.0 normally, >1.0 when agent cap active
+
+    # ── Phase 18: Organic growth lifecycle fields ──────────────────────────
+    maturity::Symbol             # :young (growth frontier) or :mature (stable population)
+    settled_step::Int            # step when agent was created/placed (for FIFO promotion)
+    location_preference::Symbol  # :urban, :suburban, :village — affects settlement weight
 end
 
 @agent struct Business(OSMAgent)

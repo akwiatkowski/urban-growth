@@ -248,6 +248,51 @@ function compute_settlement_weights(grid::ZoneGrid, cfg::SimConfig,
 end
 
 """
+    adjust_weights_for_preference!(weights, eligible, grid, preference::Symbol)
+
+Adjust settlement weights based on an agent's location preference.
+
+Multiplies base weights by preference-specific bonuses:
+  - :urban  → +20% centrality, +10% service access
+  - :village → +20% green space, +10% low occupancy
+  - :suburban → no adjustment (neutral baseline)
+
+Weights are renormalized to sum to 1.0 after adjustment.
+"""
+function adjust_weights_for_preference!(weights::Vector{Float64},
+                                         eligible::Vector{Tuple{Int,Int}},
+                                         grid::ZoneGrid,
+                                         preference::Symbol)
+    preference == :suburban && return  # no adjustment for baseline
+    length(weights) == length(eligible) || return
+
+    for (idx, (r, c)) in enumerate(eligible)
+        parcel = grid.parcels[r, c]
+        mult = 1.0
+
+        if preference == :urban
+            # Bonus for centrality and services
+            centrality = 1.0 / (1.0 + parcel.distance_to_center_km)
+            mult += 0.20 * centrality + 0.10 * parcel.nearby_service_frac
+        elseif preference == :village
+            # Bonus for green space and low density
+            green = parcel.nearby_green_frac
+            occupancy = parcel.capacity > 0 ? parcel.population / parcel.capacity : 1.0
+            low_density = max(0.0, 1.0 - occupancy)
+            mult += 0.20 * green + 0.10 * low_density
+        end
+
+        weights[idx] *= mult
+    end
+
+    # Renormalize
+    total = sum(weights)
+    if total > 0.0
+        weights ./= total
+    end
+end
+
+"""
     _capacity_utilization(grid::ZoneGrid) -> Float64
 
 Average capacity utilization across all residential cells.
