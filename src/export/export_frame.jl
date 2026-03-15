@@ -16,7 +16,7 @@ Layers (bottom → top):
 
 Reuses:
 - `build_data_matrix()` from raster_utils.jl
-- `compute_offset_routes()`, `ROUTE_COLORS`, `all_unique_stops()` from bus_routes.jl
+- `compute_ribbon_segments()`, `draw_ribbon_routes!()`, `ROUTE_COLORS`, `all_unique_stops()` from bus_routes.jl
 - `draw_base_layer!()` from base_layer.jl
 - `_grid_ranges()` from export_maps.jl
 """
@@ -110,19 +110,13 @@ function export_frame(model, frames_dir::String, step::Int;
         draw_base_layer!(ax, model.map_features; style=:frame)
     end
 
-    # ── Layer 3: Bus routes (offset, colored, multiline for shared) ────
-    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
-    for (i, route) in enumerate(transit.routes)
-        route.active || continue
-        color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
-
-        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
-            rlons = [c[1] for c in offset_coords[i]]
-            rlats = [c[2] for c in offset_coords[i]]
-            lw = 3*scale * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
-            lines!(ax, rlons, rlats; color=color, linewidth=lw, alpha=0.85)
-        end
-    end
+    # ── Layer 3: Bus routes (ribbon rendering for shared segments) ─────
+    base_lw = 3.0 * scale
+    px_width = Float64(resolution)
+    ribbon_segs = compute_ribbon_segments(transit.routes, osm_g, grid;
+                                           base_lw=base_lw, px_width=px_width)
+    draw_ribbon_routes!(ax, transit.routes, ribbon_segs;
+                         base_lw=base_lw, alpha=0.85)
 
     # ── Layer 4: Transit stops (tiered by route count, train stations) ──
     _draw_tiered_stops!(ax, transit, model.map_features, scale)

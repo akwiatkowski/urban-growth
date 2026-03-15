@@ -71,7 +71,8 @@ export PlaceLabel, GeoPolygon, GeoLine, PointFeature, MapFeatures
 export download_map_features
 export RoadSegment, parse_road_segments
 # draw_roads! is in src/visualization/road_rendering.jl (requires Makie backend)
-export build_segment_sharing, compute_offset_routes, compute_stop_metrics, all_unique_stops
+export build_segment_sharing, RibbonSegment, compute_ribbon_segments, ribbon_width_meters
+export compute_stop_metrics, all_unique_stops
 export expand_path_geometry
 export collect_metrics!
 export ConstructionEvent, find_construction_sites, execute_construction!

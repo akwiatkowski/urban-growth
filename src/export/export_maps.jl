@@ -90,20 +90,11 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
     # Geographic features: midground (railways, waterways, stations, schools)
     draw_geo_features!(ax, model.map_features; layer=:midground)
 
-    # Offset bus routes
-    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
-
-    for (i, route) in enumerate(transit.routes)
-        route.active || continue
-        color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
-
-        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
-            rlons = [c[1] for c in offset_coords[i]]
-            rlats = [c[2] for c in offset_coords[i]]
-            lw = 4 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
-            lines!(ax, rlons, rlats; color = color, linewidth = lw, alpha = 0.85)
-        end
-    end
+    # Ribbon bus routes (parallel sub-lines on shared segments)
+    ribbon_segs = compute_ribbon_segments(transit.routes, osm_g, grid;
+                                           base_lw=4.0, px_width=2800.0)
+    draw_ribbon_routes!(ax, transit.routes, ribbon_segs;
+                         base_lw=4.0, alpha=0.85)
 
     # All stops: small constant dots with name + daily passengers
     stops = all_unique_stops(transit)
@@ -504,17 +495,10 @@ function export_stop_catchment_map(model, output_dir)
     # Bus route lines (thinner than transport map, for context)
     transit = model.transit
     osm_g = model.osm_graph_drive
-    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
-    for (i, route) in enumerate(transit.routes)
-        route.active || continue
-        color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
-        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
-            rlons = [c[1] for c in offset_coords[i]]
-            rlats = [c[2] for c in offset_coords[i]]
-            lw = 2 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
-            lines!(ax, rlons, rlats; color = color, linewidth = lw, alpha = 0.6)
-        end
-    end
+    ribbon_segs = compute_ribbon_segments(transit.routes, osm_g, grid;
+                                           base_lw=2.0, px_width=2800.0)
+    draw_ribbon_routes!(ax, transit.routes, ribbon_segs;
+                         base_lw=2.0, alpha=0.6)
 
     # Stops: sized by ridership, labeled with "Name (N)"
     if !isempty(stops)
@@ -671,19 +655,12 @@ function export_walking_shed_map(model, output_dir)
             color=color, linewidth=1.5, linestyle=is_train ? :dash : :solid)
     end
 
-    # Bus route lines
+    # Bus route lines (ribbon rendering)
     osm_g = model.osm_graph_drive
-    (offset_coords, sharing_counts) = compute_offset_routes(transit.routes, osm_g)
-    for (i, route) in enumerate(transit.routes)
-        route.active || continue
-        color = ROUTE_COLORS[mod1(i, length(ROUTE_COLORS))]
-        if haskey(offset_coords, i) && length(offset_coords[i]) >= 2
-            rlons = [c[1] for c in offset_coords[i]]
-            rlats = [c[2] for c in offset_coords[i]]
-            lw = 2.5 * (get(sharing_counts, i, 1) > 1 ? 1.5 : 1.0)
-            lines!(ax, rlons, rlats; color=color, linewidth=lw, alpha=0.7)
-        end
-    end
+    ribbon_segs = compute_ribbon_segments(transit.routes, osm_g, grid;
+                                           base_lw=2.5, px_width=2800.0)
+    draw_ribbon_routes!(ax, transit.routes, ribbon_segs;
+                         base_lw=2.5, alpha=0.7)
 
     # Stops with boarding counts
     stops = all_unique_stops(transit)

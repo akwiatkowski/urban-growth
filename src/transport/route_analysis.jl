@@ -1,6 +1,10 @@
 """
-Route analysis utilities: segment sharing, perpendicular offsets for overlapping
+Route analysis utilities: segment sharing, ribbon rendering for overlapping
 routes, and per-stop metrics aggregation.
+
+Ribbon rendering splits each route into `RibbonSegment`s grouped by sharing
+count. Shared road segments produce N parallel offset sub-lines packed into
+a fixed-width ribbon (≈ 2× normal route linewidth).
 
 These functions are pure logic (no Makie dependency) so both the GLMakie dashboard
 and CairoMakie export scripts can use them.
@@ -96,107 +100,155 @@ function _expand_segment_coords(nid_a::Int, nid_b::Int, osm_graph)
 end
 
 """
-    compute_offset_routes(routes, osm_graph; offset_m=25.0)
-        -> Dict{Int, Vector{Tuple{Float64, Float64}}}
+Ribbon rendering data for a contiguous section of a bus route where the sharing
+count (number of overlapping routes) is constant. Each segment carries its own
+offset coordinates and sharing count, so the visualization layer can set linewidth
+per-segment: solo segments get `base_lw`, shared segments get `base_lw × 2 / N`.
 
-For each active route, compute offset (lon, lat) coordinates. On segments shared
-by multiple routes, each route is shifted perpendicular to the road direction so
-they fan out as a multicolor "bus corridor" stripe — like real transit maps where
-shared road segments show all route colors side by side.
-
-**Offset algorithm:**
-1. For each consecutive node pair in path_nodes, look up the segment sharing count.
-2. If shared by N routes, offset each by `(position - center) × offset_m`
-   perpendicular to the segment direction.
-3. Perpendicular vector: rotate the segment direction 90° clockwise.
-4. Convert meters to approximate degrees using cos(lat) correction.
-
-The 25m offset per route makes shared segments clearly visible as parallel
-colored bands even at map-level zoom. With linewidth ~4-5, three shared routes
-create a ~150m-wide color ribbon.
-
-Returns a Dict mapping route index (1-based) to a vector of (lon, lat) tuples.
+The result is a fixed-width ribbon (≈ 2× normal route width) packed with N
+parallel colored sub-lines on shared roads, and a single centered line elsewhere.
 """
-function compute_offset_routes(routes::Vector{BusRoute}, osm_graph;
-                                offset_m::Float64=25.0)
-    sharing = build_segment_sharing(routes)
-    result = Dict{Int, Vector{Tuple{Float64, Float64}}}()
-    # Track max sharing count per route (for linewidth scaling)
-    max_sharing = Dict{Int, Int}()
+struct RibbonSegment
+    coords::Vector{Tuple{Float64, Float64}}  # offset (lon, lat) waypoints
+    n_shared::Int                             # routes sharing this section
+end
 
-    # Meters per degree at mid-latitude (~52°N for Pobiedziska)
-    # 1° lat ≈ 111,320 m; 1° lon ≈ 111,320 × cos(52°) ≈ 68,550 m
+"""
+    ribbon_width_meters(grid, base_lw, px_width) -> Float64
+
+Convert the ribbon's pixel width (2× base linewidth) into meters, based on the
+map's geographic extent and rendering resolution. This tells the offset algorithm
+how far apart to space parallel sub-lines so they span exactly 2× linewidth on screen.
+
+Formula: `ribbon_width_m = base_lw × 2.0 × map_width_m / px_width`
+"""
+function ribbon_width_meters(grid, base_lw::Float64, px_width::Float64)
+    lat_mid = (grid.min_lat + grid.max_lat) / 2.0
+    map_width_m = (grid.max_lon - grid.min_lon) * 111_320.0 * cosd(lat_mid)
+    return base_lw * 2.0 * map_width_m / px_width
+end
+
+"""
+    compute_ribbon_segments(routes, osm_graph, grid; base_lw, px_width)
+        -> Dict{Int, Vector{RibbonSegment}}
+
+For each active route, split the path into `RibbonSegment`s grouped by sharing
+count. Consecutive graph edges with the same (n_shared, position) are batched
+into one segment. Each segment's coordinates are offset perpendicular to the road
+so N routes fan out into a packed ribbon of width ≈ 2× base linewidth.
+
+**Offset algorithm** (per coordinate point):
+- N=1: no offset — route centered on road
+- N≥2: `shift = (pos - center) × (ribbon_width_m / N)` perpendicular to road
+  direction, converted from meters to degrees via cos(lat) correction.
+
+**Last-node pinch fix**: at the final point of a sub-segment, uses backward
+direction (`ci-1 → ci`) instead of forward (which doesn't exist), preventing
+all routes from converging at segment boundaries.
+"""
+function compute_ribbon_segments(routes::Vector{BusRoute}, osm_graph, grid;
+                                  base_lw::Float64=3.0, px_width::Float64=1080.0)
+    sharing = build_segment_sharing(routes)
+    ribbon_w = ribbon_width_meters(grid, base_lw, px_width)
+
+    # Meters per degree using grid midpoint latitude
+    lat_mid = (grid.min_lat + grid.max_lat) / 2.0
     m_per_deg_lat = 111_320.0
-    m_per_deg_lon = 111_320.0 * cosd(52.0)
+    m_per_deg_lon = 111_320.0 * cosd(lat_mid)
+
+    result = Dict{Int, Vector{RibbonSegment}}()
 
     for (idx, route) in enumerate(routes)
         route.active || continue
-        coords = Tuple{Float64, Float64}[]
-        route_max_share = 1
 
+        # Fallback: routes with < 2 path_nodes get a single unshared segment
         if length(route.path_nodes) < 2
-            for s in route.stops
-                push!(coords, (s.lon, s.lat))
-            end
-            result[idx] = coords
-            max_sharing[idx] = 1
+            coords = [(s.lon, s.lat) for s in route.stops]
+            result[idx] = [RibbonSegment(coords, 1)]
             continue
         end
 
-        # Process each graph-level segment: expand to full way geometry,
-        # then apply per-segment perpendicular offset for shared roads.
+        segments = RibbonSegment[]
+        # Current batch accumulator
+        cur_coords = Tuple{Float64, Float64}[]
+        cur_n = 0   # n_shared for current batch
+
         for seg_i in 1:(length(route.path_nodes) - 1)
             nid = route.path_nodes[seg_i]
             nid_next = route.path_nodes[seg_i + 1]
 
-            # Determine offset shift for this segment from sharing data
+            # Look up sharing for this edge
             key = nid < nid_next ? (nid, nid_next) : (nid_next, nid)
-            shared = get(sharing, key, Int[])
-            shift = 0.0
+            shared = get(sharing, key, [idx])
             n_shared = length(shared)
-            route_max_share = max(route_max_share, n_shared)
+
+            # Compute perpendicular shift in meters
+            shift_m = 0.0
             if n_shared > 1
-                # Sort shared indices for consistent stacking order across renders
                 pos = findfirst(==(idx), shared)
                 pos === nothing && (pos = 1)
                 center = (n_shared + 1) / 2.0
-                shift = (pos - center) * offset_m
+                # Each sub-line slot is ribbon_w / N wide; shift by slot offset
+                shift_m = (pos - center) * (ribbon_w / n_shared)
             end
 
-            # Expand to full way geometry (intermediate road nodes)
+            # Expand edge to full way geometry
             seg_coords = _expand_segment_coords(nid, nid_next, osm_graph)
 
-            # Skip first node if already in coords (junction with previous segment)
-            start_idx = isempty(coords) ? 1 : 2
+            # If sharing count changed, flush the current batch
+            if n_shared != cur_n && !isempty(cur_coords)
+                push!(segments, RibbonSegment(cur_coords, cur_n))
+                cur_coords = Tuple{Float64, Float64}[]
+            end
+            cur_n = n_shared
+
+            # Skip first coord if continuing from previous edge (avoid duplicate junction point)
+            start_idx = isempty(cur_coords) ? 1 : 2
 
             for ci in start_idx:length(seg_coords)
                 base_lon, base_lat = seg_coords[ci]
                 off_lon = 0.0
                 off_lat = 0.0
 
-                # Apply perpendicular offset based on local road direction
-                if shift != 0.0 && ci < length(seg_coords)
-                    next_lon, next_lat = seg_coords[ci + 1]
-                    dx = (next_lon - base_lon) * m_per_deg_lon
-                    dy = (next_lat - base_lat) * m_per_deg_lat
+                if shift_m != 0.0
+                    # Determine road direction for perpendicular offset
+                    # Use forward direction normally, backward at the last point
+                    if ci < length(seg_coords)
+                        next_lon, next_lat = seg_coords[ci + 1]
+                        dx = (next_lon - base_lon) * m_per_deg_lon
+                        dy = (next_lat - base_lat) * m_per_deg_lat
+                    elseif ci > 1
+                        # Last-node pinch fix: use backward direction
+                        prev_lon, prev_lat = seg_coords[ci - 1]
+                        dx = (base_lon - prev_lon) * m_per_deg_lon
+                        dy = (base_lat - prev_lat) * m_per_deg_lat
+                    else
+                        dx = 0.0
+                        dy = 0.0
+                    end
                     seg_len = sqrt(dx^2 + dy^2)
                     if seg_len > 0.01
+                        # Perpendicular: rotate 90° clockwise
                         perp_x = dy / seg_len
                         perp_y = -dx / seg_len
-                        off_lon = (shift * perp_x) / m_per_deg_lon
-                        off_lat = (shift * perp_y) / m_per_deg_lat
+                        off_lon = (shift_m * perp_x) / m_per_deg_lon
+                        off_lat = (shift_m * perp_y) / m_per_deg_lat
                     end
                 end
 
-                push!(coords, (base_lon + off_lon, base_lat + off_lat))
+                push!(cur_coords, (base_lon + off_lon, base_lat + off_lat))
             end
         end
 
-        result[idx] = coords
-        max_sharing[idx] = route_max_share
+        # Flush final batch
+        if !isempty(cur_coords)
+            push!(segments, RibbonSegment(cur_coords, cur_n))
+        end
+
+        result[idx] = segments
     end
 
-    return result, max_sharing
+    return result
 end
 
 """

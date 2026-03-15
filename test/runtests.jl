@@ -1024,24 +1024,37 @@ using UrbanGrowth
             # At least some segments should exist
             @test !isempty(sharing)
 
-            # Test offset computation
-            (offset_coords, _) = compute_offset_routes(transit.routes, model.osm_graph_drive)
-            @test !isempty(offset_coords)
+            # Test ribbon segment computation
+            grid = model.zone_grid
+            ribbon_segs = compute_ribbon_segments(transit.routes, model.osm_graph_drive, grid;
+                                                   base_lw=3.0, px_width=1080.0)
+            @test !isempty(ribbon_segs)
 
-            # Each active route should have offset coordinates
+            # Each active route should have ribbon segments
             for (i, route) in enumerate(transit.routes)
                 route.active || continue
-                @test haskey(offset_coords, i)
-                @test length(offset_coords[i]) >= 2
+                @test haskey(ribbon_segs, i)
+                @test !isempty(ribbon_segs[i])
+                # Each segment should have ≥ 2 coords and positive sharing count
+                for seg in ribbon_segs[i]
+                    @test seg isa RibbonSegment
+                    @test length(seg.coords) >= 2
+                    @test seg.n_shared >= 1
+                end
             end
 
-            # On shared segments, offsets should be different for different routes
+            # On shared segments, ribbon segments should reflect sharing count > 1
             shared_segs = [k for (k, v) in sharing if length(v) >= 2]
             if !isempty(shared_segs)
-                seg = first(shared_segs)
-                route_indices = sharing[seg]
-                # At least 2 routes share this segment — their offsets should differ
-                @test length(route_indices) >= 2
+                # At least one route should have a segment with n_shared > 1
+                has_shared = false
+                for (_, segs) in ribbon_segs
+                    for seg in segs
+                        seg.n_shared > 1 && (has_shared = true; break)
+                    end
+                    has_shared && break
+                end
+                @test has_shared
             end
         end
     end
