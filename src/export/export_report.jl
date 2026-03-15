@@ -38,7 +38,7 @@ function export_report(model, output_dir)
     println(io, "| Area | $(cfg.area_size_km) × $(cfg.area_size_km) km |")
     println(io, "| Grid | $(grid.rows) × $(grid.cols) cells ($(grid.cell_size_m)m) |")
     println(io, "| Steps | $(model.step_count) ($(round(model.step_count / cfg.steps_per_year, digits=1)) years) |")
-    println(io, "| Bus Budget | $(Int(cfg.bus_budget)) PLN/year |")
+    println(io, "| Bus Budget | $(round(Int, cfg.bus_budget)) PLN/year |")
     println(io, "| Initial Population | $(cfg.initial_residents) agents |")
     println(io)
 

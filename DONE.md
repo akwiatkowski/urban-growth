@@ -650,6 +650,55 @@ Fixed boarding counters showing 0.0 in JSON export — counters were reset befor
 
 ---
 
-## Future — Agent Demographics + Dynamic Work Assignment
+## Route Deduplication ✅
 
-Deferred to a future iteration. See PLAN.md for details.
+7 fixes across 3 files to eliminate duplicate and near-duplicate bus routes:
+- Anchor collapse (identical stop sequences)
+- Path overlap detection (Jaccard similarity on edge sets)
+- Stop subset absorption (short routes covered by longer ones)
+- All 55,382 tests pass.
+
+---
+
+## Phase 20: Dynamic Work Zones + Municipal Budget + Agent Demographics ✅
+
+Three realism gaps closed in 5 sub-phases. All 59,139 tests pass.
+
+### 20A: Commercial Construction ✅
+- [x] `detect_commercial_demand(grid, cfg)` — scans for underserved population clusters (pop ≥ 80, no SHOP within 400m)
+- [x] Three-tier commercial buildings: village sklep spożywczy (5 jobs, 150 m²), suburban mixed retail (15 jobs, 400 m²), center commercial (30 jobs, 800 m²)
+- [x] `execute_commercial_construction!` — 80% SHOP + 20% existing land mix, sets jobs and building area per tier
+- [x] Automatic downstream: new SHOP appears in `work_cells`, raises `nearby_service_frac`, improves settlement weights, increases land values
+- [x] 11 new config fields, integrated into step loop (every `commercial_check_interval` steps)
+
+### 20B: Municipal Budget Loop ✅
+- [x] `compute_municipal_revenue(grid, cfg)` — property tax + income tax per step
+- [x] `update_transit_budget!(model)` — sets bus_budget from tax revenue × transit_budget_fraction
+- [x] Calibrated to Polish gmina GUS 2022 data (Pobiedziska benchmark: pop ~20k, ~50M PLN revenue)
+- [x] Virtuous cycle: transit → higher land values → more property tax → more transit budget
+- [x] 6 new config fields, opt-in via `municipal_budget_enabled = true`
+
+### 20C: Agent Demographics — Struct + Assignment ✅
+- [x] `household_type::Symbol` field added to Resident (`:young_professional`, `:family`, `:couple`, `:retiree`)
+- [x] Type-conditioned location preferences (young professionals 60% urban, families 50% suburban, retirees 50% village)
+- [x] Configurable distribution shares (default: 25/35/20/20%)
+- [x] All `add_agent!` calls updated (3 source + 1 test)
+
+### 20D: Behavioral Differentiation ✅
+- [x] Type-specific cycling willingness (young_professional 60%, family 15%, couple 30%, retiree 0%)
+- [x] Type-specific relocation rates (young_professional 20%, family 5%, couple 10%, retiree 3%)
+- [x] Families get school proximity weight (min 0.15) in satisfaction
+- [x] Retirees get walkability bonus (transit + green + service) in satisfaction
+- [x] Merge transfers household_type when consumed agent is heavier
+
+### 20E: Metrics + JSON Export ✅
+- [x] 9 new metrics: 4 demographic counts, 4 municipal revenue fields, commercial constructions
+- [x] Demographics section in JSON sidecar (counts + mode split by household type)
+- [x] Municipal section in JSON sidecar (revenue, property tax, income tax, transit budget)
+- [x] Demographics and municipal data in simulation_data.json final state
+
+---
+
+## Future — Dynamic Work Assignment
+
+- **F2: Dynamic Work Assignment** — annual job-change probability (~5%), gravity model re-assignment. See PLAN.md for details.

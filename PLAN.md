@@ -149,6 +149,7 @@ C1-C3 (verify threading works — 10 min, biggest potential win)
 
 ---
 
-## Future — Dynamic Work Assignment
+## Future
 
-- **F2: Dynamic Work Assignment** — annual job-change probability (~5%), gravity model re-assignment
+- **Dynamic Work Assignment** — annual job-change probability (~5%), gravity model re-assignment
+- **Phase 16F** — growth-only task type (`transport_mode: growth` scenario YAML + `export_growth_frame.jl`)

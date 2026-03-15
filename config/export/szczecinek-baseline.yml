@@ -1,0 +1,7 @@
+# Baseline export for Szczecinek
+task: export
+location: szczecinek
+total_steps: 80
+seed: 42
+bus_budget: 100000
+max_agents: 0
