@@ -111,6 +111,7 @@ function initialize_model(; seed::Int=42, cfg::Union{SimConfig,Nothing}=nothing,
             :construction_events => ConstructionEvent[],  # cumulative log of all construction events
             :constructions_this_step => 0,               # counter reset each step
             :merges_this_step => 0,                      # counter reset each step
+            :merge_pressure_steps => 0,                  # consecutive steps at ≥80% pool pressure
             :metrics_history => Dict{Symbol, Vector{Float64}}(
                 :population => Float64[],
                 :avg_commute => Float64[],

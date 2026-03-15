@@ -75,8 +75,7 @@ function run_export_task(cfg::Union{SimConfig,Nothing}, scenario::Dict)
 
     @info "Headless export" location=cfg.location_key steps=steps seed=seed bus_budget=cfg.bus_budget frames=frames_mode resolution=frame_size max_agents=cfg.max_agents
 
-    # Frame mode: accelerate growth 5x (0.05/step) and time display 10x
-    # so each step ~ 2.5 years visually — makes animation dynamics clearly visible.
+    # Frame mode: accelerate growth 5× and time display 10× for visible animation.
     frame_time_multiplier = 1.0
     if frames_mode
         # Only override if not already set by scenario YAML
@@ -104,7 +103,8 @@ function run_export_task(cfg::Union{SimConfig,Nothing}, scenario::Dict)
     if frames_mode
         timestamp = Dates.format(Dates.now(), "yyyymmdd_HHMMSS")
         step_padded = lpad(steps, 6, '0')
-        output_dir = joinpath(output_base, cfg.location_key, "$(timestamp)-$(step_padded)")
+        task_type = get(scenario, "task", "export")
+        output_dir = joinpath(output_base, cfg.location_key, "$(timestamp)-$(step_padded)-$(task_type)")
         frames_dir = joinpath(output_dir, "frames")
         mkpath(frames_dir)
         @info "Animation mode: rendering frames to $frames_dir"
@@ -128,7 +128,8 @@ function run_export_task(cfg::Union{SimConfig,Nothing}, scenario::Dict)
         timings_now[:agents] = agent_ms
 
         push!(step_times, dt_ms)
-        pop = round(Int, model.metrics_history[:population][end])
+        pop_raw = model.metrics_history[:population][end]
+        pop_str = _fmt_si(pop_raw)
         sat = round(model.metrics_history[:avg_satisfaction][end], digits=3)
         is_optim = (i % model.config.bus_reoptimize_interval == 0) ? " [route optimization]" : ""
 
@@ -139,7 +140,7 @@ function run_export_task(cfg::Union{SimConfig,Nothing}, scenario::Dict)
             v > 0.5 && push!(parts, "$(k)=$(round(v, digits=1))ms")
         end
         breakdown = isempty(parts) ? "" : "  [$(join(parts, ", "))]"
-        @info "Step $i/$steps ($(round(dt_ms, digits=1)) ms$is_optim)$breakdown" population=pop satisfaction=sat
+        @info "Step $i/$steps ($(round(dt_ms, digits=1)) ms$is_optim)$breakdown" population=pop_str satisfaction=sat
 
         # Render animation frame after each step
         if frames_mode

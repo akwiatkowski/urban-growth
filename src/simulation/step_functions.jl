@@ -365,15 +365,19 @@ function urban_model_step!(model)
         model.merges_this_step = n_merged
     end
 
-    # Phase 4c: Overflow growth — when both pools are full and no spawning
-    # happened this step, apply controlled weight growth to mature agents.
+    # Phase 4c: Overflow growth — when growth is desired but both pools
+    # are full, apply controlled weight growth to mature agents.
     # This is a pressure-release valve: the lifecycle handles growth when
     # pools have room, but when they stall (merges exhausted, all slots taken),
     # weight growth keeps population advancing rather than flatting.
     # Population is distributed spatially via settlement weights so the
     # density map still shows realistic expansion patterns.
-    if n_to_spawn > 0 && constructions_count == 0
-        # Check if spawning was blocked (both pools full)
+    #
+    # Note: check desired_growth (what we wanted) not n_to_spawn (clamped to 0
+    # when young pool is full). Without this, growth flatlines permanently once
+    # both pools fill.
+    if desired_growth > 0
+        # Recount pools after merge/promote (which may have freed some slots)
         n_young_now = 0
         n_mature_now = 0
         for a in allagents(model)
