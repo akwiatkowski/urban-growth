@@ -127,9 +127,9 @@ function export_schematic_map(model, output_dir)
                 offset=(offset_x, 5), align=(halign, :bottom))
 
             # Show boarding count at stops with significant usage
-            if stop.daily_boardings > 0
+            if stop.export_boardings > 0
                 text!(ax, schem_x[i], schem_y[i];
-                    text="$(round(Int, stop.daily_boardings))",
+                    text="$(round(Int, stop.export_boardings))",
                     fontsize=6, color=:gray50,
                     offset=(offset_x, -5), align=(halign, :top))
             end

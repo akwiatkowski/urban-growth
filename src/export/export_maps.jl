@@ -115,7 +115,7 @@ function export_transport_map(model, output_dir; osm_graph=nothing)
             strokecolor = :black, strokewidth = 1.0
         )
         for s in stops
-            pax = round(Int, s.daily_boardings + s.daily_alightings)
+            pax = round(Int, s.export_boardings + s.export_alightings)
             label = pax > 0 ? "$(s.name) ($pax)" : s.name
             text!(ax, s.lon, s.lat; text = label,
                 fontsize = 7, color = :black,
@@ -688,8 +688,8 @@ function export_walking_shed_map(model, output_dir)
     # Stops with boarding counts
     stops = all_unique_stops(transit)
     for s in stops
-        boardings = round(Int, s.daily_boardings)
-        msize = 6.0 + sqrt(max(0.0, s.daily_boardings)) * 2.0
+        boardings = round(Int, s.export_boardings)
+        msize = 6.0 + sqrt(max(0.0, s.export_boardings)) * 2.0
         scatter!(ax, [s.lon], [s.lat];
             color=:white, markersize=msize, marker=:circle,
             strokecolor=:black, strokewidth=1.5)

@@ -439,8 +439,15 @@ function urban_model_step!(model)
     collect_metrics!(model)
     timings[:metrics] = _dt(t)
 
-    # Reset per-stop boarding/alighting counters AFTER model step completes.
-    # Skip if re-evaluation already reset+repopulated counters with fresh data.
+    # Snapshot boarding counters for JSON export (which runs after step completes),
+    # then reset live counters for next step's agent accumulation.
+    # When re-evaluation just ran, counters hold fresh ridership data — snapshot those too.
+    for route in model.transit.routes
+        for stop in route.stops
+            stop.export_boardings = stop.daily_boardings
+            stop.export_alightings = stop.daily_alightings
+        end
+    end
     if !did_reevaluate
         for route in model.transit.routes
             for stop in route.stops

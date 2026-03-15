@@ -12,13 +12,20 @@ mutable struct BusStop
     lat::Float64
     lon::Float64
     name::String
-    daily_boardings::Float64    # accumulated per step, reset at step start
-    daily_alightings::Float64   # accumulated per step, reset at step start
+    daily_boardings::Float64    # accumulated per step, reset after snapshot
+    daily_alightings::Float64   # accumulated per step, reset after snapshot
+    # Snapshot fields: copy of daily counters taken before reset, so export
+    # (which runs after the step completes) reads correct values.
+    export_boardings::Float64
+    export_alightings::Float64
 end
 
-# Convenience constructor (backwards compatible — initializes counters to zero)
+# Convenience constructors — snapshot fields default to 0.0
 BusStop(node_id::Int, lat::Float64, lon::Float64, name::String) =
-    BusStop(node_id, lat, lon, name, 0.0, 0.0)
+    BusStop(node_id, lat, lon, name, 0.0, 0.0, 0.0, 0.0)
+BusStop(node_id::Int, lat::Float64, lon::Float64, name::String,
+        boardings::Float64, alightings::Float64) =
+    BusStop(node_id, lat, lon, name, boardings, alightings, 0.0, 0.0)
 
 """
     BusRoute
@@ -36,7 +43,7 @@ mutable struct BusRoute
     cost_per_trip::Float64    # PLN per trip (route length * cost factor)
     ridership::Float64        # Estimated daily riders
     active::Bool
-    route_type::Symbol        # :loop, :feeder, or :radial
+    route_type::Symbol        # :loop, :feeder, :radial, or :corridor
     peak_frequency::Float64   # Trips per hour during peak (commute hours)
     offpeak_frequency::Float64 # Trips per hour during off-peak
     observed_ridership::Float64  # Sum of boardings+alightings from previous step (Phase 14B)
@@ -87,9 +94,10 @@ mutable struct TransitSystem
     last_modified_cycle::Int     # Cycle when modification was made (evaluate after 2 cycles)
     prev_system_ridership::Float64  # Total system observed ridership before last modification
     recent_modifications::Vector{StopModification}  # Recent stop changes for animation overlay
+    next_corridor_id::Int        # Monotonic counter for unique corridor route IDs
 end
 
-TransitSystem() = TransitSystem(BusRoute[], 0.0, 0.0, 0.0, 0, 0, 0, 0.0, StopModification[])
+TransitSystem() = TransitSystem(BusRoute[], 0.0, 0.0, 0.0, 0, 0, 0, 0.0, StopModification[], 0)
 
 """
     daily_trips(route::BusRoute, cfg) -> Float64

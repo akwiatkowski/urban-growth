@@ -519,8 +519,9 @@ function _shorten_stop_name(name::String, lat::Float64, lon::Float64,
     end
 
     # ── 7. Hard limit: truncate at 30 characters ─────────────────────────
+    # Use first() for correct Unicode character counting (Polish diacritics are multi-byte)
     if length(name) > 30
-        return name[1:prevind(name, 30)] * "…"
+        return first(name, 30) * "…"
     end
 
     return name

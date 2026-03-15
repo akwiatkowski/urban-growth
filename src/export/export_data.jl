@@ -138,8 +138,8 @@ function export_json(model, output_dir)
                 "name" => s.name,
                 "lat" => s.lat, "lon" => s.lon,
                 "node_id" => s.node_id,
-                "daily_boardings" => round(s.daily_boardings, digits=1),
-                "daily_alightings" => round(s.daily_alightings, digits=1),
+                "daily_boardings" => round(s.export_boardings, digits=1),
+                "daily_alightings" => round(s.export_alightings, digits=1),
                 "walking_shed" => shed_info,
             ))
         end

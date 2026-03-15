@@ -1274,15 +1274,32 @@ function _update_corridor_routes!(model)
         transit.optimization_count < 20 && continue
         route.observed_ridership >= 5.0 && continue
 
-        # Check if target area is still growing
+        # Check if target area is still growing (aggregate neighborhood, not single cell)
         target = _corridor_target_cell(route, grid)
         if target !== nothing
             pop_hist = model.population_history
-            if haskey(pop_hist, target) && length(pop_hist[target]) >= 2
-                recent = pop_hist[target][end]
-                old = pop_hist[target][1]
-                # If still growing (even slowly), keep the corridor
-                recent > old && continue
+            # Sum population history across target cell and its immediate neighbors
+            # to avoid single-cell noise and capture village-scale trends
+            tr, tc = target
+            agg_hist = Float64[]
+            for dr in -2:2, dc in -2:2
+                nr, nc = tr + dr, tc + dc
+                1 <= nr <= grid.rows && 1 <= nc <= grid.cols || continue
+                key = (nr, nc)
+                haskey(pop_hist, key) || continue
+                h = pop_hist[key]
+                if isempty(agg_hist)
+                    agg_hist = Float64.(h)
+                elseif length(h) == length(agg_hist)
+                    agg_hist .+= h
+                end
+            end
+            if length(agg_hist) >= 2
+                # Compare average of recent half vs older half (robust to buffer trimming)
+                mid = div(length(agg_hist), 2)
+                old_avg = sum(agg_hist[1:mid]) / mid
+                recent_avg = sum(agg_hist[mid+1:end]) / (length(agg_hist) - mid)
+                recent_avg > old_avg && continue
             end
         end
 
@@ -1352,8 +1369,9 @@ function _update_corridor_routes!(model)
     route_name = "C: $hub_name → $village_name"
 
     # Compute route cost — check if it fits in corridor budget
+    transit.next_corridor_id += 1
     route = BusRoute(
-        3000 + n_corridors + 1,  # ID range: 3000+ for corridors
+        3000 + transit.next_corridor_id,  # ID range: 3000+, monotonic to avoid collisions
         route_name,
         stops, path_nodes,
         cfg.bus_f_min,
@@ -1430,6 +1448,7 @@ function _find_corridor_candidates(model)
         cluster_lat = 0.0
         cluster_lon = 0.0
         cluster_count = 0
+        cluster_cells = Tuple{Int,Int}[]
         for dr in -cluster_radius:cluster_radius, dc in -cluster_radius:cluster_radius
             nr, nc = r + dr, c + dc
             if 1 <= nr <= grid.rows && 1 <= nc <= grid.cols
@@ -1440,6 +1459,7 @@ function _find_corridor_candidates(model)
                     cluster_lat += cp.center_lat
                     cluster_lon += cp.center_lon
                     cluster_count += 1
+                    push!(cluster_cells, (nr, nc))
                     push!(visited, (nr, nc))
                 end
             end
@@ -1450,17 +1470,21 @@ function _find_corridor_candidates(model)
         cluster_lat /= cluster_count
         cluster_lon /= cluster_count
 
-        # Check growth trend: positive growth over lookback period
+        # Check growth trend: aggregate across all cluster cells for robustness
         growth_rate = 0.0
-        if haskey(pop_hist, (r, c)) && length(pop_hist[(r, c)]) >= 2
-            hist = pop_hist[(r, c)]
-            old_pop = hist[1]
-            new_pop = hist[end]
-            if old_pop > 0
-                growth_rate = (new_pop - old_pop) / old_pop
-            elseif new_pop > 0
-                growth_rate = 1.0  # new settlement (grew from zero)
-            end
+        old_pop_total = 0
+        new_pop_total = 0
+        for cell in cluster_cells
+            haskey(pop_hist, cell) || continue
+            hist = pop_hist[cell]
+            length(hist) >= 2 || continue
+            old_pop_total += hist[1]
+            new_pop_total += hist[end]
+        end
+        if old_pop_total > 0
+            growth_rate = (new_pop_total - old_pop_total) / old_pop_total
+        elseif new_pop_total > 0
+            growth_rate = 1.0  # new settlement (grew from zero)
         end
         # Also accept clusters that are populated even without recorded growth
         # (they may have existed from init and simply lack transit coverage)

@@ -174,19 +174,28 @@ function collect_metrics!(model)
     # village growth trends without excessive memory use.
     pop_hist = model.population_history
     if model.step_count % cfg.bus_reoptimize_interval == 0
+        max_snaps = cfg.corridor_growth_lookback + 2
         for r in 1:grid.rows, c in 1:grid.cols
             p = grid.parcels[r, c]
-            p.population > 0 || continue
             key = (r, c)
-            if haskey(pop_hist, key)
-                push!(pop_hist[key], p.population)
-                # Keep only the last N snapshots to bound memory
-                max_snaps = cfg.corridor_growth_lookback + 2
-                if length(pop_hist[key]) > max_snaps
+            if p.population > 0
+                if haskey(pop_hist, key)
+                    push!(pop_hist[key], p.population)
+                    if length(pop_hist[key]) > max_snaps
+                        deleteat!(pop_hist[key], 1:length(pop_hist[key]) - max_snaps)
+                    end
+                else
+                    pop_hist[key] = [p.population]
+                end
+            elseif haskey(pop_hist, key)
+                # Cell depopulated — record zero to reflect decline, then clean
+                # up entirely once the whole history is zero (prevents stale data)
+                push!(pop_hist[key], 0)
+                if all(==(0), pop_hist[key])
+                    delete!(pop_hist, key)
+                elseif length(pop_hist[key]) > max_snaps
                     deleteat!(pop_hist[key], 1:length(pop_hist[key]) - max_snaps)
                 end
-            else
-                pop_hist[key] = [p.population]
             end
         end
     end

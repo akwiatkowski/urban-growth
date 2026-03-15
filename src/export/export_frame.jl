@@ -427,7 +427,7 @@ function _draw_village_transit_labels!(ax, model, scale::Float64)
     for s in active_stops
         s.node_id in seen_ema && continue
         push!(seen_ema, s.node_id)
-        obs = s.daily_boardings + s.daily_alightings
+        obs = s.export_boardings + s.export_alightings
         obs < 0.01 && !haskey(_RIDERSHIP_EMA, s.node_id) && continue  # skip zero-init
         if haskey(_RIDERSHIP_EMA, s.node_id)
             _RIDERSHIP_EMA[s.node_id] = (1 - _RIDERSHIP_EMA_ALPHA) * _RIDERSHIP_EMA[s.node_id] +
@@ -577,8 +577,8 @@ function _export_frame_json(model, frames_dir::String, basename::String, step::I
                 "lat" => round(s.lat, digits=6),
                 "lon" => round(s.lon, digits=6),
                 "node_id" => s.node_id,
-                "boardings" => round(s.daily_boardings, digits=1),
-                "alightings" => round(s.daily_alightings, digits=1),
+                "boardings" => round(s.export_boardings, digits=1),
+                "alightings" => round(s.export_alightings, digits=1),
                 "walking_shed" => shed_info,
             ))
         end
